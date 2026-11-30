@@ -130,12 +130,13 @@ namespace Node
 /**
  * @brief The node type used to register the IMU node with QCNodeFactory.
  *
- * QC_NODE_TYPE_CUSTOM_0 is the Demo node, CUSTOM_1 the RealSense node (and the HCM IPC adapter node
- * of qrb_ros_adapter), CUSTOM_2 the HCM stream probe node of qrb_ros_adapter. A type registered
- * twice is not an error of the build: in a release build the first one wins, so the application
- * gets the wrong node for the name. Keep the types apart across the repositories.
+ * The custom types in use: QC_NODE_TYPE_CUSTOM_0 is the Demo node, CUSTOM_1 the RealSense node,
+ * CUSTOM_2 the HCM stream probe node and CUSTOM_3 the HCM IPC adapter node of qrb_ros_adapter,
+ * CUSTOM_5 the RobotBase node. The IMU node takes QC_NODE_TYPE_CUSTOM_4. A type registered twice is
+ * not an error of the build: in a release build the first one wins, so the application gets the
+ * wrong node for the name. Keep the types apart across the repositories.
  */
-#define QC_NODE_TYPE_IMU QC_NODE_TYPE_CUSTOM_3
+#define QC_NODE_TYPE_IMU QC_NODE_TYPE_CUSTOM_4
 
 /** @brief The maximum queueSize. */
 #define QC_IMU_MAX_QUEUE_SIZE 4096u

@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the rates (`hz`), prints the calibration and TF (`info`), publishes every stream, records
   the IMU and a per-sample frame log; `tests/tools/realsense_sync_report.py` reports frame
   delivery and inter-camera synchronization from the frame logs.
-- IMU QCNode (`source/Node/imu`, node type `QC_NODE_TYPE_CUSTOM_3`): the orientation, angular
+- IMU QCNode (`source/Node/imu`, node type `QC_NODE_TYPE_CUSTOM_4`; CUSTOM_3 is the IPC adapter node of qrb_ros_adapter): the orientation, angular
   velocity and linear acceleration samples of an Xsens MTi inertial sensor through the Xsens Device
   API (XDA), delivered as qrb_contracts `ImuDescriptor_t` samples the way the xsens_mti_ros2_driver
   ROS node fills `sensor_msgs/Imu`: covariances from the configured standard deviations, ids from
