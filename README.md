@@ -25,6 +25,11 @@ Public headers are installed from `include/QC/`, and tests live under `tests/`. 
 
 Additional sensor nodes will be added to this repository over time.
 
+The optional [QSIM Adapter](docs/qsim_adapter.md) connects graph-level joint position
+commands and state descriptors to QSIM's native protobuf/Fabric interface. Enable it
+with `QRB_ENABLE_QSIM=ON` after installing its dependencies. Host tests and a standalone
+sample are provided; this does not imply a validated board image or physical closed loop.
+
 Installation, build, runtime, and test workflows are not ready yet.
 
 ## Table of contents
