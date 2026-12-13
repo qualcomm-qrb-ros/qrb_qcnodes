@@ -1,0 +1,11 @@
+{
+  "static": {
+    "name": "qsim_state", "id": 0,
+    "contract_type": "JointState", "direction": "rx",
+    "robot_name": "arm", "joint_names": ["a", "b"],
+    "frame_id": "base_link", "buffer_slot": 0,
+    "output_buffer_ids": [0], "queue_depth": 16,
+    "missing_measurements": "nan", "timestamp_policy": "receive_realtime",
+    "fabric": {"mode": "peer", "multicast": false, "connect": ["tcp/127.0.0.1:17447"]}
+  }
+}

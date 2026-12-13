@@ -1,0 +1,8 @@
+{
+  "static": {
+    "name": "qsim_command", "id": 1,
+    "contract_type": "JointCommand", "direction": "tx",
+    "robot_name": "arm", "joint_names": ["a", "b"], "buffer_slot": 0,
+    "fabric": {"mode": "peer", "multicast": false, "connect": ["tcp/127.0.0.1:17447"]}
+  }
+}
