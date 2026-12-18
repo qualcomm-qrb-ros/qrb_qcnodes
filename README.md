@@ -210,6 +210,8 @@ The RealSense node (`QC_NODE_TYPE_REALSENSE`, [`include/QC/Node/RealSense.hpp`](
 | pointcloud | qrb_contracts `PointCloudDescriptor_t`, `x y z` (+ `rgb`), ordered or not | `depth/color/points` |
 | accel, gyro | qrb_contracts `ImuDescriptor_t` | `accel/sample`, `gyro/sample` |
 | imu | qrb_contracts `ImuDescriptor_t`, accel united with gyro (`copy` or `linear_interpolation`) | `imu` |
+| tf_static | qrb_contracts `TFMessageDescriptor_t`, the static transforms, once per Start (`publish_tf`) | `/tf_static` |
+| tf | qrb_contracts `TFMessageDescriptor_t`, the same transforms stamped now, at `tf_publish_rate` | `/tf` |
 
 Index 1 of every event is a `RealSenseFrameInfo_t`: stream, camera serial and logical camera name, librealsense frame number, the original sensor timestamp and its timestamp domain, the metadata sensor timestamp, the host receive time, the depth scale and the `CameraInfo` of the stream (K, D, R, P, distortion model, frame id).
 
@@ -217,9 +219,9 @@ The static information that realsense2_camera publishes on latched topics is que
 
 | API | realsense2_camera counterpart |
 | --- | --- |
-| `GetDeviceInfo()`, static `EnumerateDevices()` | device log (model, serial, firmware, USB type, port), `rs-enumerate-devices` |
+| `GetDeviceInfo()`, static `EnumerateDevices()` | device log (model, serial, firmware, USB type, port), `rs-enumerate-devices`; `streams` lists the streams the camera has, enabled or not (a D405 has no `accel`, `gyro`, `imu`) |
 | `GetCameraInfo(stream)` | `<stream>/camera_info` (infra2 in the infra1 frame with `P[3] = -fx * baseline`) |
-| `GetExtrinsics(from, to)` | `extrinsics/depth_to_<stream>` |
+| `GetExtrinsics(from, to)` | `extrinsics/depth_to_<stream>`, for the streams of `streams`: `QC_STATUS_UNSUPPORTED` for a stream the camera lacks |
 | `GetImuInfo(accel/gyro)` | `accel/imu_info`, `gyro/imu_info` |
 | `GetStaticTransforms()` (`TransformStamped_t` or a `TFMessageDescriptor_t`) | `/tf_static`: `camera_link` → `<camera>_<stream>_frame` → `<camera>_<stream>_optical_frame` |
 
@@ -277,7 +279,7 @@ Without `-T` the sample runs until Ctrl+C.
 | --- | --- | --- |
 | `serial` | first camera found | Camera serial number (`serial_no`) |
 | `camera_name` | `camera` | Logical camera name and frame id prefix, e.g. `cam1` (`camera_name`) |
-| `list_devices`, `info` | `false` | Print the connected cameras / the camera, CameraInfo, extrinsics, IMU info and TF at Init |
+| `list_devices`, `info` | `false` | Print the connected cameras and their streams / the camera and its streams, CameraInfo, extrinsics of the streams it has, IMU info and TF at Init |
 | `color`, `depth` | `true` | Enable the streams (`enable_color`, `enable_depth`) |
 | `color_width`, `color_height`, `color_fps` | `640`, `480`, `30` | Color profile (`rgb_camera.color_profile`) |
 | `color_format` | `rgb8` | `rgb8`, `bgr8`, `rgba8`, `bgra8` or `yuv422_yuy2` (`rgb_camera.color_format`) |
@@ -298,12 +300,14 @@ Without `-T` the sample runs until Ctrl+C.
 | `inter_cam_sync_mode` | `-1` (unchanged) | `0` default, `1` master, `2` slave (`depth_module.inter_cam_sync_mode`) |
 | `sync_group` | `default` | Hardware sync group: one master per group in the process |
 | `sensor_options` | none | `<module>.<option>=<value>,...` (`<module>.<option>`), e.g. `depth_module.exposure=8500` |
+| `publish_tf` | `true` | Deliver the static transforms (tf_static) at Start (`publish_tf`) |
+| `tf_publish_rate` | `0` | Hz, > 0 also delivers the same transforms stamped now (tf) at this rate; no effect with `publish_tf` false (`tf_publish_rate`) |
 | `clock` | `realtime` | Timestamps in `realtime` (the ROS time of realsense2_camera) or `monotonic` |
 | `buffer_num` | `4` | DMA buffers per image stream and for the pointcloud |
 | `timeout_ms` | `1000` | Time without any sample reported as a timeout |
 | `echo` | `true` (`false` with `hz`) | Print each image and pointcloud, and one IMU sample out of 100 |
 | `hz` | `false` | Print the rate of each stream once a second, like `ros2 topic hz` |
-| `<stream>_topic` | none | DataBroker topic of the descriptors (`std::shared_ptr<QCBufferDescriptorBase_t>`): `color`, `depth`, `aligned_depth`, `infra1`, `infra2`, `pointcloud`, `imu`, `accel`, `gyro` |
+| `<stream>_topic` | none | DataBroker topic of the descriptors (`std::shared_ptr<QCBufferDescriptorBase_t>`): `color`, `depth`, `aligned_depth`, `infra1`, `infra2`, `pointcloud`, `imu`, `accel`, `gyro`, `tf_static`, `tf` (a `TFMessageDescriptor_t` in heap memory; the DataBroker keeps no message for a later subscriber, so `tf_static`, published once per Start, needs a subscriber that subscribed before) |
 | `<stream>_frames_topic` | none | DataBroker topic of `DataFrames_t` for the image samples (Recorder, ...): `color`, `depth`, `aligned_depth`, `infra1`, `infra2`; rgb8 / bgr8 color as a `QC::Memory::ImageDescriptor_t` RGB888 / BGR888, the others as a plain buffer |
 | `imu_file` | none | Write every IMU sample to this CSV file |
 | `frame_log` | none | Write every sample (camera, serial, stream, frame number, timestamps) to this CSV file |

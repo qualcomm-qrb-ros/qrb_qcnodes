@@ -29,14 +29,16 @@
  *
  * The static information, which realsense2_camera publishes on latched topics, is queried from
  * the node once it is initialized (cast the QCNodeIfs to RealSense):
- *   - GetDeviceInfo(): model, serial, firmware, USB type and port, hardware sync role;
+ *   - GetDeviceInfo(): model, serial, firmware, USB type and port, hardware sync role, the
+ *     streams the camera has (e.g. no IMU on a D405);
  *   - GetCameraInfo(): sensor_msgs/CameraInfo of a stream (K, D, R, P, distortion model);
  *   - GetExtrinsics(): realsense2_camera_msgs/Extrinsics between two streams;
  *   - GetImuInfo(): realsense2_camera_msgs/IMUInfo of the accel or gyro;
  *   - GetStaticTransforms(): the /tf_static transforms of realsense2_camera (camera_link, the
  *     <stream>_frame and <stream>_optical_frame of each enabled stream), as
  *     QRB::Memory::TransformStamped_t or into a QRB::Memory::TFMessageDescriptor_t;
- *   - EnumerateDevices(): the connected cameras, without creating a node.
+ *   - EnumerateDevices(): the connected cameras with their streams, without creating a node,
+ *     e.g. to enable the IMU only on a camera that has one.
  *
  * Image buffers (QCNodeInit_t::buffers):
  *   For each enabled image stream, 1 to QC_REALSENSE_MAX_BUFFERS RealSenseImageDescriptor_t with
@@ -63,6 +65,19 @@
  *   as realsense2_camera always publishes accel/sample and gyro/sample. The orientation is
  *   unknown (orientation_covariance[0] = -1). The id of the ImuDescriptor_t is the librealsense
  *   frame number of the sample (the gyro one for IMU): a gap is a lost sample.
+ *
+ * Transforms (realsense2_camera publish_tf and tf_publish_rate): with publishTf, the node delivers
+ * the transforms of GetStaticTransforms() as a QRB::Memory::TFMessageDescriptor_t at index 0:
+ *   - TF_STATIC (realsense2_camera /tf_static): once per Start(), with the stamps of
+ *     Initialize();
+ *   - TF (realsense2_camera /tf): with tfPublishRate > 0, the same transforms every
+ *     1 / tfPublishRate seconds, stamped with the time of the event in the configured clock. The
+ *     first one is delivered one period after Start().
+ *   Like the IMU samples, the transforms need no buffer: the descriptor points to node memory
+ *   (QC_MEMORY_ALLOCATOR_HEAP) and is valid during the callback only, the application copies it
+ *   if it keeps it. The frameNumber of the RealSenseFrameInfo_t counts the events of the stream
+ *   from 0 at each Start(). publishTf is true and tfPublishRate 0 by default, as in
+ *   realsense2_camera; with publishTf false, tfPublishRate has no effect.
  *
  * Timestamps (as realsense2_camera): timestampNs is the frame timestamp of librealsense, in the
  * system or global time domain host time, and in the hardware clock domain the camera clock
@@ -112,6 +127,8 @@
  *     "linearAccelCov": 0.01, "angularVelocityCov": 0.01,
  *     "interCamSyncMode": -1,     // -1 unchanged, 0 default, 1 master, 2 slave, ...
  *     "syncGroup": "default",
+ *     "publishTf": true,          // deliver the TF_STATIC transforms at Start()
+ *     "tfPublishRate": 0.0,       // Hz, > 0 also delivers the TF transforms at this rate
  *     "sensorOptions": "",        // e.g.
  * "depth_module.exposure=8500,rgb_camera.enable_auto_exposure=0" "clock": "realtime",        //
  * realtime (ROS time) or monotonic "timeoutMs": 1000           // report a timeout after this long
@@ -212,6 +229,8 @@ typedef enum
     QC_REALSENSE_STREAM_GYRO,
     QC_REALSENSE_STREAM_IMU, /**< accel and gyro united */
     QC_REALSENSE_STREAM_POINTCLOUD,
+    QC_REALSENSE_STREAM_TF_STATIC, /**< the static transforms, once per Start() */
+    QC_REALSENSE_STREAM_TF,        /**< the same transforms at tfPublishRate */
     QC_REALSENSE_STREAM_COUNT
 } QCRealSenseStream_e;
 
@@ -219,8 +238,8 @@ typedef enum
 inline const char *RealSenseStreamName( QCRealSenseStream_e stream )
 {
     static const char *kNames[QC_REALSENSE_STREAM_COUNT] = {
-            "",     "color", "depth",     "aligned_depth_to_color", "infra1", "infra2", "accel",
-            "gyro", "imu",   "pointcloud" };
+            "",     "color", "depth",      "aligned_depth_to_color", "infra1", "infra2", "accel",
+            "gyro", "imu",   "pointcloud", "tf_static",              "tf" };
     return ( ( stream > QC_REALSENSE_STREAM_NONE ) && ( stream < QC_REALSENSE_STREAM_COUNT ) )
                    ? kNames[stream]
                    : "";
@@ -418,6 +437,14 @@ typedef struct RealSenseDeviceInfo
     std::string syncGroup;     /**< (node only) */
     float depthScale = 0.0f;   /**< Metres per depth unit, 0 without depth */
     std::vector<std::string> sensors; /**< realsense2_camera module names, e.g. depth_module */
+    /**
+     * The streams the camera has, in stream order, whether enabled or not: a physical stream
+     * when one of its sensors gives a profile of it, ALIGNED_DEPTH_TO_COLOR with DEPTH and COLOR,
+     * POINTCLOUD with DEPTH, IMU with ACCEL and GYRO; TF_STATIC and TF, made by the node, are not
+     * listed. A D405 has no ACCEL, GYRO or IMU. GetExtrinsics() of a stream not listed fails
+     * with QC_STATUS_UNSUPPORTED: query the listed streams only.
+     */
+    std::vector<QCRealSenseStream_e> streams;
 } RealSenseDeviceInfo_t;
 
 /** @brief The clock of the delivered timestamps. */
@@ -488,6 +515,8 @@ typedef struct RealSenseConfig_s : public QCNodeConfigBase_t
 
     int interCamSyncMode = -1; /**< -1: unchanged, 0 default, 1 master, 2 slave, ... */
     std::string syncGroup = "default";
+    bool publishTf = true;       /**< Deliver TF_STATIC at Start() (realsense2_camera publish_tf) */
+    double tfPublishRate = 0.0;  /**< Hz, > 0 also delivers TF (tf_publish_rate), with publishTf */
     std::vector<RealSenseOption_t> sensorOptions; /**< Set in this order before streaming */
 
     QCRealSenseClock_e clock = QC_REALSENSE_CLOCK_REALTIME;
@@ -618,7 +647,9 @@ public:
 
     /**
      * @brief The extrinsics from stream @p from to stream @p to (READY or RUNNING), e.g. DEPTH to
-     * COLOR as realsense2_camera extrinsics/depth_to_color. The streams need not be enabled.
+     * COLOR as realsense2_camera extrinsics/depth_to_color. The streams need not be enabled, but
+     * the camera must have them (RealSenseDeviceInfo_t::streams): QC_STATUS_UNSUPPORTED for a
+     * stream it lacks, e.g. GYRO on a D405, QC_STATUS_BAD_ARGUMENTS for an invalid stream.
      */
     QCStatus_e GetExtrinsics( QCRealSenseStream_e from, QCRealSenseStream_e to,
                               RealSenseExtrinsics_t &extrinsics );
