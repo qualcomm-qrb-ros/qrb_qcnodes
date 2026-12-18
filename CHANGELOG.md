@@ -102,6 +102,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   With the default `publishTf` true, a host gets one `TF_STATIC` event per Start.
 
 ### Fixed
+- RealSense sample: the numeric attributes (`buffer_num`, the widths, heights and fps,
+  `accel_fps`, `gyro_fps`, `inter_cam_sync_mode`, `timeout_ms`, `tf_publish_rate`) are parsed
+  strictly, and an invalid one fails Init with the attribute and the value given, e.g.
+  `invalid buffer_num "4abc": an integer from 1 to 16`. `SampleIF::Get()` took "4abc" as 4,
+  "2.5" as 2, "010" as 8 (octal) and wrapped "4294967297" to 1 without a word, logged only
+  `buffer_num must be 1 to 16` for the values it rejected, and threw on a non-numeric
+  `tf_publish_rate` or `inter_cam_sync_mode`. A leading 0 is now decimal; 0x hexadecimal
+  is still taken.
 - RealSense QCNode: `RealSenseDeviceInfo_t::streams` lists the streams a camera has, enabled
   or not, from `GetDeviceInfo()` and `EnumerateDevices()`. `GetExtrinsics()` of a stream
   the camera lacks returns `QC_STATUS_UNSUPPORTED` (was `QC_STATUS_BAD_ARGUMENTS`, still
