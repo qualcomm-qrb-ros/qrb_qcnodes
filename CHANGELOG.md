@@ -101,4 +101,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which changes the size of `RealSenseMonitor_t`: rebuild the users of `RealSense.hpp`.
   With the default `publishTf` true, a host gets one `TF_STATIC` event per Start.
 
+### Fixed
+- RealSense QCNode: `RealSenseDeviceInfo_t::streams` lists the streams a camera has, enabled
+  or not, from `GetDeviceInfo()` and `EnumerateDevices()`. `GetExtrinsics()` of a stream
+  the camera lacks returns `QC_STATUS_UNSUPPORTED` (was `QC_STATUS_BAD_ARGUMENTS`, still
+  returned for an invalid stream). The `RealSense` sample (`info`) queries the extrinsics of
+  the streams the camera has only: on a D405, which has no IMU, it no longer logs
+  "ERROR: no extrinsics from depth to accel/gyro". `info` and `list_devices` print the
+  streams. `RealSenseDeviceInfo_t` changes size: rebuild the users of `RealSense.hpp`.
+
 [Unreleased]: https://github.com/qualcomm-qrb-ros/qrb_qcnodes/commits/main

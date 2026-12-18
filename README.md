@@ -219,9 +219,9 @@ The static information that realsense2_camera publishes on latched topics is que
 
 | API | realsense2_camera counterpart |
 | --- | --- |
-| `GetDeviceInfo()`, static `EnumerateDevices()` | device log (model, serial, firmware, USB type, port), `rs-enumerate-devices` |
+| `GetDeviceInfo()`, static `EnumerateDevices()` | device log (model, serial, firmware, USB type, port), `rs-enumerate-devices`; `streams` lists the streams the camera has, enabled or not (a D405 has no `accel`, `gyro`, `imu`) |
 | `GetCameraInfo(stream)` | `<stream>/camera_info` (infra2 in the infra1 frame with `P[3] = -fx * baseline`) |
-| `GetExtrinsics(from, to)` | `extrinsics/depth_to_<stream>` |
+| `GetExtrinsics(from, to)` | `extrinsics/depth_to_<stream>`, for the streams of `streams`: `QC_STATUS_UNSUPPORTED` for a stream the camera lacks |
 | `GetImuInfo(accel/gyro)` | `accel/imu_info`, `gyro/imu_info` |
 | `GetStaticTransforms()` (`TransformStamped_t` or a `TFMessageDescriptor_t`) | `/tf_static`: `camera_link` → `<camera>_<stream>_frame` → `<camera>_<stream>_optical_frame` |
 
@@ -279,7 +279,7 @@ Without `-T` the sample runs until Ctrl+C.
 | --- | --- | --- |
 | `serial` | first camera found | Camera serial number (`serial_no`) |
 | `camera_name` | `camera` | Logical camera name and frame id prefix, e.g. `cam1` (`camera_name`) |
-| `list_devices`, `info` | `false` | Print the connected cameras / the camera, CameraInfo, extrinsics, IMU info and TF at Init |
+| `list_devices`, `info` | `false` | Print the connected cameras and their streams / the camera and its streams, CameraInfo, extrinsics of the streams it has, IMU info and TF at Init |
 | `color`, `depth` | `true` | Enable the streams (`enable_color`, `enable_depth`) |
 | `color_width`, `color_height`, `color_fps` | `640`, `480`, `30` | Color profile (`rgb_camera.color_profile`) |
 | `color_format` | `rgb8` | `rgb8`, `bgr8`, `rgba8`, `bgra8` or `yuv422_yuy2` (`rgb_camera.color_format`) |

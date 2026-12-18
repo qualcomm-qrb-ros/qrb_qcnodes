@@ -305,6 +305,69 @@ bool ValidStream( QCRealSenseStream_e stream )
     return ( stream > QC_REALSENSE_STREAM_NONE ) && ( stream < QC_REALSENSE_STREAM_COUNT );
 }
 
+/**
+ * @brief The streams of a camera (RealSenseDeviceInfo_t::streams), from the profiles of its
+ * sensors, with the criterion of FindProfile(): a stream type and, for the infrared, index 1 or 2.
+ * May throw (librealsense).
+ */
+std::vector<QCRealSenseStream_e> CameraStreams( const std::vector<rs2::sensor> &sensors )
+{
+    bool has[QC_REALSENSE_STREAM_COUNT] = {};
+    for ( const rs2::sensor &sensor : sensors )
+    {
+        for ( const rs2::stream_profile &p : sensor.get_stream_profiles() )
+        {
+            switch ( p.stream_type() )
+            {
+                case RS2_STREAM_COLOR:
+                    has[QC_REALSENSE_STREAM_COLOR] = true;
+                    break;
+                case RS2_STREAM_DEPTH:
+                    has[QC_REALSENSE_STREAM_DEPTH] = true;
+                    break;
+                case RS2_STREAM_INFRARED:
+                    if ( 1 == p.stream_index() )
+                    {
+                        has[QC_REALSENSE_STREAM_INFRA1] = true;
+                    }
+                    else if ( 2 == p.stream_index() )
+                    {
+                        has[QC_REALSENSE_STREAM_INFRA2] = true;
+                    }
+                    else
+                    {
+                        /* not an infrared stream of the node */
+                    }
+                    break;
+                case RS2_STREAM_ACCEL:
+                    has[QC_REALSENSE_STREAM_ACCEL] = true;
+                    break;
+                case RS2_STREAM_GYRO:
+                    has[QC_REALSENSE_STREAM_GYRO] = true;
+                    break;
+                default:
+                    /* not a stream of the node */
+                    break;
+            }
+        }
+    }
+    // The derived streams, made by the node from the physical ones.
+    has[QC_REALSENSE_STREAM_ALIGNED_DEPTH_TO_COLOR] =
+            has[QC_REALSENSE_STREAM_DEPTH] && has[QC_REALSENSE_STREAM_COLOR];
+    has[QC_REALSENSE_STREAM_POINTCLOUD] = has[QC_REALSENSE_STREAM_DEPTH];
+    has[QC_REALSENSE_STREAM_IMU] = has[QC_REALSENSE_STREAM_ACCEL] && has[QC_REALSENSE_STREAM_GYRO];
+
+    std::vector<QCRealSenseStream_e> streams;
+    for ( int s = QC_REALSENSE_STREAM_NONE + 1; s < QC_REALSENSE_STREAM_COUNT; s++ )
+    {
+        if ( has[s] )
+        {
+            streams.push_back( static_cast<QCRealSenseStream_e>( s ) );
+        }
+    }
+    return streams;
+}
+
 }   // namespace
 
 RealSenseImpl::RealSenseImpl( QCNodeID_t &nodeId, Logger &logger, RealSenseMonitoring &monitor )
@@ -732,6 +795,7 @@ QCStatus_e RealSenseImpl::OpenDevice()
             }
         }
         info.sensors = m_modules;
+        info.streams = CameraStreams( m_sensors );
         info.depthScale = m_depthScale;
         m_sensorProfiles.assign( m_sensors.size(), std::vector<rs2::stream_profile>() );
         m_sensorOpen.assign( m_sensors.size(), false );
@@ -1383,11 +1447,20 @@ QCStatus_e RealSenseImpl::GetExtrinsics( QCRealSenseStream_e from, QCRealSenseSt
     {
         status = QC_STATUS_BAD_STATE;
     }
+    else if ( ( false == ValidStream( from ) ) || ( false == ValidStream( to ) ) )
+    {
+        QC_ERROR( "no extrinsics from stream %d to stream %d: invalid stream",
+                  static_cast<int>( from ), static_cast<int>( to ) );
+        status = QC_STATUS_BAD_ARGUMENTS;
+    }
     else if ( ( nullptr == pFrom ) || ( nullptr == pTo ) )
     {
-        QC_ERROR( "no extrinsics from %s to %s: the camera lacks the stream",
-                  RealSenseStreamName( from ), RealSenseStreamName( to ) );
-        status = QC_STATUS_BAD_ARGUMENTS;
+        // A misuse: RealSenseDeviceInfo_t::streams lists the streams the camera has.
+        QC_ERROR( "no extrinsics from %s to %s: camera '%s' has no %s stream",
+                  RealSenseStreamName( from ), RealSenseStreamName( to ),
+                  m_config.cameraName.c_str(),
+                  RealSenseStreamName( ( nullptr == pFrom ) ? from : to ) );
+        status = QC_STATUS_UNSUPPORTED;
     }
     else
     {
@@ -1495,7 +1568,9 @@ QCStatus_e RealSenseImpl::EnumerateDevices( std::vector<RealSenseDeviceInfo_t> &
             info.usbType = DeviceInfoString( dev, RS2_CAMERA_INFO_USB_TYPE_DESCRIPTOR );
             info.physicalPort = DeviceInfoString( dev, RS2_CAMERA_INFO_PHYSICAL_PORT );
             info.bConnected = true;
-            for ( const rs2::sensor &sensor : dev.query_sensors() )
+            const std::vector<rs2::sensor> sensors = dev.query_sensors();
+            info.streams = CameraStreams( sensors );
+            for ( const rs2::sensor &sensor : sensors )
             {
                 info.sensors.push_back( ModuleName( sensor ) );
                 if ( sensor.is<rs2::depth_sensor>() )
