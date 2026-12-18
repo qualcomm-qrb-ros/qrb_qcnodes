@@ -617,7 +617,8 @@ public:
 
     /**
      * @brief Initializes the node: parses the configuration, checks the buffers, binds to the
-     * camera, checks the stream profiles, sets the sensor options and the hardware sync role.
+     * camera, checks the stream profiles, sets the sensor options and the hardware sync role, and
+     * opens the sensors with the stream profiles. The sensors stay open until DeInitialize().
      * @param[in] config The JSON configuration, the event callback (mandatory) and the buffers
      * (see the file description).
      */
@@ -625,7 +626,7 @@ public:
     QCNodeConfigIfs &GetConfigurationIfs() override;
     QCNodeMonitoringIfs &GetMonitoringIfs() override;
 
-    /** @brief Opens and starts the sensors, samples are then delivered through the callback. */
+    /** @brief Starts the sensors, samples are then delivered through the callback. */
     QCStatus_e Start() override;
 
     /**
@@ -634,8 +635,13 @@ public:
      */
     QCStatus_e ProcessFrameDescriptor( QCFrameDescriptorNodeIfs &frameDesc ) override;
 
-    /** @brief Stops and closes the sensors. Must not be called from the callback. */
+    /**
+     * @brief Stops the sensors, which stay open for the next Start(). Must not be called from the
+     * callback.
+     */
     QCStatus_e Stop() override;
+
+    /** @brief Closes the sensors and releases the camera. */
     QCStatus_e DeInitialize() override;
     QCObjectState_e GetState() override;
 

@@ -227,6 +227,8 @@ The static information that realsense2_camera publishes on latched topics is que
 
 Hardware synchronization: `interCamSyncMode` (`depth_module.inter_cam_sync_mode`: 0 default, 1 master, 2 slave) is set before streaming; the nodes of one process with the same `syncGroup` may have only one master. `enableSync` (synchronized framesets of one camera) is a different thing, and is on with `alignDepth` or the pointcloud. Any other sensor option is set with `sensorOptions` (`depth_module.exposure=8500,rgb_camera.enable_auto_exposure=0`); an unknown or out-of-range option fails `Initialize()` with the list of the supported ones, as does an unsupported stream profile (with the supported profiles).
 
+Lifecycle: `Initialize()` opens the sensors with the stream profiles, so that an unsupported profile combination or a camera used by another process fails there; they stay open, and the camera held, until `DeInitialize()`. `Start()` and `Stop()` only start and stop the sensors, as realsense2_camera does: closing a sensor and opening it again right away stops the depth stream of a camera streaming depth and infrared after about 16 frames.
+
 The application gives the node DMA buffers at `Initialize()` (each image buffer tagged with its `stream`) and gets each buffer back through `ProcessFrameDescriptor()`; see the header for the configuration and the buffer contract. The sample application `tests/sample/SampleRealSense.cpp` does this and is the quickest way to run a camera.
 
 #### Requirements
