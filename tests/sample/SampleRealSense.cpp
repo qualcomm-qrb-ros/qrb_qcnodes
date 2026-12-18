@@ -25,11 +25,16 @@
  * With info true it prints, after Initialize, the camera, the CameraInfo of each enabled image
  * stream, the extrinsics and the static transforms (the realsense2_camera latched topics).
  *
+ * A numeric attribute must be a number and nothing more, in its range: an integer is decimal (a
+ * leading 0 is not octal) or 0x hexadecimal. An invalid one fails Init() with
+ * invalid <attribute> "<value>": <what is expected>.
+ *
  * Attributes (realsense2_camera parameter in brackets):
  *   serial       : the camera serial number, default "" (first camera found) [serial_no]
  *   camera_name  : the logical camera name and frame id prefix, default camera [camera_name]
- *   list_devices : print the connected cameras at Init, default false
- *   info         : print the camera, CameraInfo, extrinsics and TF at Init, default false
+ *   list_devices : print the connected cameras and their streams at Init, default false
+ *   info         : print the camera and its streams, CameraInfo, extrinsics (of the streams
+ *                  the camera has) and TF at Init, default false
  *   color        : enable the color stream, default true [enable_color]
  *   color_width, color_height, color_fps : default 640, 480, 30 [rgb_camera.color_profile]
  *   color_format : rgb8 (default), bgr8, rgba8, bgra8, yuv422_yuy2 [rgb_camera.color_format]
@@ -54,13 +59,19 @@
  *   sync_group   : the hardware sync group, one master per group, default "default"
  *   sensor_options : <module>.<option>=<value>,... e.g.
  *                  depth_module.exposure=8500,rgb_camera.enable_auto_exposure=0 [<module>.<option>]
+ *   publish_tf   : deliver the static transforms (tf_static) at Start, default true [publish_tf]
+ *   tf_publish_rate : Hz, > 0 also delivers the same transforms stamped now (tf) at this rate,
+ *                  with publish_tf, default 0 [tf_publish_rate]
  *   clock        : realtime (default) or monotonic
- *   buffer_num   : buffers per image stream and for the pointcloud, default 4
+ *   buffer_num   : buffers per image stream and for the pointcloud, 1 to 16, default 4
  *   timeout_ms   : time without any sample reported as a timeout, default 1000
  *   hz           : print the rate of each stream once a second, default false
  *   echo         : print the samples, default true, or false with hz
  *   <stream>_topic : DataBroker topic of the descriptors of a stream, for color, depth,
- *                  aligned_depth, infra1, infra2, pointcloud, imu, accel and gyro, default ""
+ *                  aligned_depth, infra1, infra2, pointcloud, imu, accel, gyro, tf_static and tf,
+ *                  default "". tf_static and tf carry a QRB::Memory::TFMessageDescriptor_t (heap
+ *                  memory). The DataBroker keeps no message for a later subscriber: tf_static is
+ *                  published once per Start, subscribe before, or take tf with tf_publish_rate
  *   <stream>_frames_topic : DataBroker topic of DataFrames_t, for color, depth, aligned_depth,
  *                  infra1 and infra2: rgb8 / bgr8 color as a QC ImageDescriptor_t RGB888 /
  *                  BGR888 sharing the buffer, the others as a BufferDescriptor_t; frameId the
@@ -86,6 +97,10 @@
  *     -k gyro_fps -v 200 -k accel_fps -v 200 -k unite_imu_method -v linear_interpolation -k hz -v
  * true
  *
+ *   # the transforms, as realsense2_camera /tf_static and /tf at 10 Hz
+ *   ./bin/qcrun ./bin/QCNodeSampleApp -n rs0 -t RealSense -T 10 -k tf_publish_rate -v 10 \
+ *     -k tf_static_topic -v /rs/tf_static -k tf_topic -v /rs/tf -k hz -v true
+ *
  *   # two hardware-synchronized D455, master and slave, logged for the sync report
  *   ./bin/qcrun ./bin/QCNodeSampleApp -T 60 \
  *     -n cam1 -t RealSense -k serial -v <SN1> -k camera_name -v cam1 -k inter_cam_sync_mode -v 1 \
@@ -104,10 +119,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -143,6 +161,25 @@ public:
     QCStatus_e Deinit() override;
 
 private:
+    /**
+     * @brief The integer attribute @p key, from @p minV to @p maxV, or @p defaultV if not given.
+     * Decimal (a leading 0 is not octal) or 0x hexadecimal, nothing else: SampleIF::Get() would
+     * take "4abc" as 4, "010" as 8 and wrap "4294967297" to 1. An invalid value is logged with
+     * the value given and sets m_bBadAttribute; defaultV is then returned.
+     */
+    int64_t GetInteger( SampleConfig_t &config, const char *key, int64_t defaultV, int64_t minV,
+                        int64_t maxV );
+
+    /** @brief A uint32_t attribute: GetInteger() from 0 to UINT32_MAX. */
+    uint32_t GetU32( SampleConfig_t &config, const char *key, uint32_t defaultV )
+    {
+        return static_cast<uint32_t>( GetInteger( config, key, defaultV, 0, UINT32_MAX ) );
+    }
+
+    /** @brief The real number attribute @p key, finite, as GetInteger(), @p defaultV if not given.
+     */
+    double GetReal( SampleConfig_t &config, const char *key, double defaultV );
+
     /**
      * @brief Gives buffers back to the node. Shared with the published descriptors, which a
      * subscriber may drop after the node is gone: the release is then skipped.
@@ -211,6 +248,8 @@ private:
     void OnImage( const RealSenseImageDescriptor_t &image );
     void OnCloud( const PointCloudDescriptor_t &cloud );
     void OnImu( const ImuDescriptor_t &imu, QCRealSenseStream_e stream );
+    void OnTf( const QRB::Memory::TFMessageDescriptor_t &tf, QCRealSenseStream_e stream );
+    void EchoTf( const QRB::Memory::TFMessageDescriptor_t &tf, QCRealSenseStream_e stream );
     void LogFrame( const RealSenseFrameInfo_t &info );
     void EchoImage( const RealSenseImageDescriptor_t &image );
     void EchoCloud( const PointCloudDescriptor_t &cloud );
@@ -230,6 +269,7 @@ private:
     bool m_bEcho = true;
     bool m_bHz = false;
     bool m_bInfo = false;
+    bool m_bBadAttribute = false; /* An attribute of Init() is invalid */
     uint32_t m_bufferNum = 4;
     /* Updated from the node callback, which the node serializes, and printed from it. */
     StreamCtx m_streams[QC_REALSENSE_STREAM_COUNT];
@@ -257,6 +297,87 @@ void SampleRealSense::Releaser::Release( QCBufferDescriptorBase_t &bufDesc )
     }
 }
 
+int64_t SampleRealSense::GetInteger( SampleConfig_t &config, const char *key, int64_t defaultV,
+                                     int64_t minV, int64_t maxV )
+{
+    int64_t value = defaultV;
+    if ( 0 < config.count( key ) )
+    {
+        const std::string text = Get( config, key, "" );
+        const char *p = text.c_str();
+        while ( ( ' ' == *p ) || ( '\t' == *p ) )
+        {
+            p++;
+        }
+        const bool bNegative = ( '-' == *p );
+        if ( ( '-' == *p ) || ( '+' == *p ) )
+        {
+            p++;
+        }
+        int base = 10;
+        if ( ( '0' == p[0] ) && ( ( 'x' == p[1] ) || ( 'X' == p[1] ) ) )
+        {
+            base = 16;
+            p += 2;
+        }
+        // A digit of the base right after the sign and 0x: strtoull() would skip spaces, take
+        // its own sign, and give 0 for no digit at all.
+        const bool bDigit = ( 16 == base )
+                                    ? ( 0 != std::isxdigit( static_cast<unsigned char>( *p ) ) )
+                                    : ( 0 != std::isdigit( static_cast<unsigned char>( *p ) ) );
+        char *pEnd = nullptr;
+        errno = 0;
+        const unsigned long long magnitude = bDigit ? std::strtoull( p, &pEnd, base ) : 0;
+        const bool bOverflow =
+                ( ERANGE == errno ) || ( magnitude > static_cast<unsigned long long>( INT64_MAX ) );
+        while ( bDigit && ( ( ' ' == *pEnd ) || ( '\t' == *pEnd ) ) )
+        {
+            pEnd++;
+        }
+        const int64_t parsed =
+                bNegative ? -static_cast<int64_t>( magnitude ) : static_cast<int64_t>( magnitude );
+        if ( ( false == bDigit ) || ( '\0' != *pEnd ) || bOverflow || ( parsed < minV ) ||
+             ( parsed > maxV ) )
+        {
+            QC_ERROR( "invalid %s \"%s\": an integer from %" PRId64 " to %" PRId64, key,
+                      text.c_str(), minV, maxV );
+            m_bBadAttribute = true;
+        }
+        else
+        {
+            value = parsed;
+        }
+    }
+    return value;
+}
+
+double SampleRealSense::GetReal( SampleConfig_t &config, const char *key, double defaultV )
+{
+    double value = defaultV;
+    if ( 0 < config.count( key ) )
+    {
+        const std::string text = Get( config, key, "" );
+        char *pEnd = nullptr;
+        errno = 0;
+        const double parsed = std::strtod( text.c_str(), &pEnd );
+        while ( ( nullptr != pEnd ) && ( ( ' ' == *pEnd ) || ( '\t' == *pEnd ) ) )
+        {
+            pEnd++;
+        }
+        if ( text.empty() || ( pEnd == text.c_str() ) || ( '\0' != *pEnd ) || ( ERANGE == errno ) ||
+             ( false == std::isfinite( parsed ) ) )
+        {
+            QC_ERROR( "invalid %s \"%s\": a number", key, text.c_str() );
+            m_bBadAttribute = true;
+        }
+        else
+        {
+            value = parsed;
+        }
+    }
+    return value;
+}
+
 QCStatus_e SampleRealSense::Init( std::string name, SampleConfig_t &config )
 {
     QCStatus_e ret = SampleIF::Init( name, QC_NODE_TYPE_REALSENSE );
@@ -281,25 +402,29 @@ QCStatus_e SampleRealSense::Init( std::string name, SampleConfig_t &config )
         const std::string unite = Get( config, "unite_imu_method", "copy" );
         const bool bRawImu = Get( config, "raw_imu", false );
         const bool bUnited = bAccel && bGyro && ( "none" != unite );
-        const uint32_t colorFps = Get( config, "color_fps", (uint32_t) 30 );
-        const uint32_t depthFps = Get( config, "depth_fps", (uint32_t) 30 );
-        const uint32_t infraFps = Get( config, "infra_fps", (uint32_t) 30 );
-        const uint32_t gyroFps = Get( config, "gyro_fps", (uint32_t) 0 );
-        const uint32_t accelFps = Get( config, "accel_fps", (uint32_t) 0 );
+        // The numbers are parsed strictly here; their meaning is checked by the node.
+        const uint32_t colorFps = GetU32( config, "color_fps", 30 );
+        const uint32_t depthFps = GetU32( config, "depth_fps", 30 );
+        const uint32_t infraFps = GetU32( config, "infra_fps", 30 );
+        const uint32_t gyroFps = GetU32( config, "gyro_fps", 0 );
+        const uint32_t accelFps = GetU32( config, "accel_fps", 0 );
+        const bool bPublishTf = Get( config, "publish_tf", true );
+        const double tfRate = GetReal( config, "tf_publish_rate", 0.0 );
 
         m_bHz = Get( config, "hz", false );
         m_bEcho = Get( config, "echo", !m_bHz );
         m_bInfo = Get( config, "info", false );
-        m_bufferNum = Get( config, "buffer_num", (uint32_t) 4 );
+        m_bufferNum = static_cast<uint32_t>(
+                GetInteger( config, "buffer_num", 4, 1, QC_REALSENSE_MAX_BUFFERS ) );
         bAlign = Get( config, "align_depth", false );
         bPointcloud = Get( config, "pointcloud", false );
         bTexture = ( "none" != Get( config, "pointcloud_texture", "color" ) );
-        colorWidth = Get( config, "color_width", (uint32_t) 640 );
-        colorHeight = Get( config, "color_height", (uint32_t) 480 );
-        depthWidth = Get( config, "depth_width", (uint32_t) 640 );
-        depthHeight = Get( config, "depth_height", (uint32_t) 480 );
-        infraWidth = Get( config, "infra_width", (uint32_t) 640 );
-        infraHeight = Get( config, "infra_height", (uint32_t) 480 );
+        colorWidth = GetU32( config, "color_width", 640 );
+        colorHeight = GetU32( config, "color_height", 480 );
+        depthWidth = GetU32( config, "depth_width", 640 );
+        depthHeight = GetU32( config, "depth_height", 480 );
+        infraWidth = GetU32( config, "infra_width", 640 );
+        infraHeight = GetU32( config, "infra_height", 480 );
         colorFormat = Get( config, "color_format", QC_REALSENSE_ENCODING_RGB8 );
         infraFormat = Get( config, "infra_format", QC_REALSENSE_ENCODING_MONO8 );
 
@@ -313,6 +438,8 @@ QCStatus_e SampleRealSense::Init( std::string name, SampleConfig_t &config )
         s[QC_REALSENSE_STREAM_ACCEL].bEnabled = bAccel && ( ( false == bUnited ) || bRawImu );
         s[QC_REALSENSE_STREAM_GYRO].bEnabled = bGyro && ( ( false == bUnited ) || bRawImu );
         s[QC_REALSENSE_STREAM_IMU].bEnabled = bUnited;
+        s[QC_REALSENSE_STREAM_TF_STATIC].bEnabled = bPublishTf;
+        s[QC_REALSENSE_STREAM_TF].bEnabled = bPublishTf && ( tfRate > 0.0 );
 
         // The configured profiles printed with the measured rates.
         auto res = []( uint32_t w, uint32_t h ) {
@@ -332,6 +459,12 @@ QCStatus_e SampleRealSense::Init( std::string name, SampleConfig_t &config )
         s[QC_REALSENSE_STREAM_ACCEL].rate.label = hz( "accel", accelFps );
         s[QC_REALSENSE_STREAM_GYRO].rate.label = hz( "gyro", gyroFps );
         s[QC_REALSENSE_STREAM_IMU].rate.label = hz( "imu", gyroFps );
+        s[QC_REALSENSE_STREAM_TF_STATIC].rate.label = "tf_static";
+        {
+            char tfLabel[32];
+            (void) snprintf( tfLabel, sizeof( tfLabel ), "tf %gHz", tfRate );
+            s[QC_REALSENSE_STREAM_TF].rate.label = tfLabel;
+        }
 
         dt.Set<std::string>( "static.name", name );
         dt.Set<uint32_t>( "static.id", m_nodeId.id );
@@ -367,15 +500,17 @@ QCStatus_e SampleRealSense::Init( std::string name, SampleConfig_t &config )
         dt.Set<std::string>( "static.uniteImuMethod", unite );
         dt.Set<bool>( "static.rawImu", bRawImu );
         dt.Set<int32_t>( "static.interCamSyncMode",
-                         Get( config, "inter_cam_sync_mode", (int32_t) -1 ) );
+                         static_cast<int32_t>( GetInteger( config, "inter_cam_sync_mode", -1,
+                                                           INT32_MIN, INT32_MAX ) ) );
         dt.Set<std::string>( "static.syncGroup", Get( config, "sync_group", "default" ) );
+        dt.Set<bool>( "static.publishTf", bPublishTf );
+        dt.Set<double>( "static.tfPublishRate", tfRate );
         dt.Set<std::string>( "static.sensorOptions", Get( config, "sensor_options", "" ) );
         dt.Set<std::string>( "static.clock", Get( config, "clock", "realtime" ) );
-        dt.Set<uint32_t>( "static.timeoutMs", Get( config, "timeout_ms", (uint32_t) 1000 ) );
+        dt.Set<uint32_t>( "static.timeoutMs", GetU32( config, "timeout_ms", 1000 ) );
 
-        if ( ( 0 == m_bufferNum ) || ( m_bufferNum > QC_REALSENSE_MAX_BUFFERS ) )
+        if ( m_bBadAttribute )
         {
-            QC_ERROR( "buffer_num must be 1 to %u", QC_REALSENSE_MAX_BUFFERS );
             ret = QC_STATUS_BAD_ARGUMENTS;
         }
         if ( Get( config, "list_devices", false ) )
@@ -397,7 +532,9 @@ QCStatus_e SampleRealSense::Init( std::string name, SampleConfig_t &config )
                         { QC_REALSENSE_STREAM_POINTCLOUD, "pointcloud", false },
                         { QC_REALSENSE_STREAM_IMU, "imu", false },
                         { QC_REALSENSE_STREAM_ACCEL, "accel", false },
-                        { QC_REALSENSE_STREAM_GYRO, "gyro", false } };
+                        { QC_REALSENSE_STREAM_GYRO, "gyro", false },
+                        { QC_REALSENSE_STREAM_TF_STATIC, "tf_static", false },
+                        { QC_REALSENSE_STREAM_TF, "tf", false } };
         for ( const auto &t : kTopics )
         {
             StreamCtx &ctx = m_streams[t.stream];
@@ -616,6 +753,25 @@ QCStatus_e SampleRealSense::AllocateClouds( uint32_t width, uint32_t height, boo
     return ret;
 }
 
+namespace
+{
+/** @brief The streams of a camera, e.g. "color, depth, infra1, ...", as RealSense names them. */
+std::string StreamList( const RealSenseDeviceInfo_t &dev )
+{
+    std::string list;
+    for ( QCRealSenseStream_e s : dev.streams )
+    {
+        list += ( list.empty() ? "" : ", " ) + std::string( RealSenseStreamName( s ) );
+    }
+    return list;
+}
+
+bool HasStream( const RealSenseDeviceInfo_t &dev, QCRealSenseStream_e stream )
+{
+    return dev.streams.end() != std::find( dev.streams.begin(), dev.streams.end(), stream );
+}
+}   // namespace
+
 void SampleRealSense::PrintDevices()
 {
     std::vector<RealSenseDeviceInfo_t> devices;
@@ -628,6 +784,7 @@ void SampleRealSense::PrintDevices()
             printf( "%s:   %s serial %s firmware %s usb %s port %s sync mode %d\n", m_name.c_str(),
                     d.name.c_str(), d.serial.c_str(), d.firmware.c_str(), d.usbType.c_str(),
                     d.physicalPort.c_str(), d.interCamSyncMode );
+            printf( "%s:     streams %s\n", m_name.c_str(), StreamList( d ).c_str() );
         }
     }
     else
@@ -656,15 +813,18 @@ void SampleRealSense::PrintInfo()
             dev.productId.c_str(), dev.usbType.c_str(), dev.physicalPort.c_str() );
     printf( "%s: modules %s, depth unit %f m, sync group %s mode %d\n", n, modules.c_str(),
             static_cast<double>( dev.depthScale ), dev.syncGroup.c_str(), dev.interCamSyncMode );
+    printf( "%s: streams %s\n", n, StreamList( dev ).c_str() );
 
     for ( int s = QC_REALSENSE_STREAM_COLOR; s < QC_REALSENSE_STREAM_COUNT; s++ )
     {
         const QCRealSenseStream_e stream = static_cast<QCRealSenseStream_e>( s );
-        const bool bImu = ( QC_REALSENSE_STREAM_ACCEL == stream ) ||
-                          ( QC_REALSENSE_STREAM_GYRO == stream ) ||
-                          ( QC_REALSENSE_STREAM_IMU == stream );
+        const bool bNoCameraInfo = ( QC_REALSENSE_STREAM_ACCEL == stream ) ||
+                                   ( QC_REALSENSE_STREAM_GYRO == stream ) ||
+                                   ( QC_REALSENSE_STREAM_IMU == stream ) ||
+                                   ( QC_REALSENSE_STREAM_TF_STATIC == stream ) ||
+                                   ( QC_REALSENSE_STREAM_TF == stream );
         RealSenseCameraInfo_t ci;
-        if ( m_streams[s].bEnabled && ( false == bImu ) &&
+        if ( m_streams[s].bEnabled && ( false == bNoCameraInfo ) &&
              ( QC_STATUS_OK == pRs->GetCameraInfo( stream, ci ) ) )
         {
             printf( "%s: camera_info %s %ux%u frame %s %s K [%.3f %.3f %.3f; %.3f %.3f %.3f] "
@@ -675,13 +835,15 @@ void SampleRealSense::PrintInfo()
         }
     }
 
-    // realsense2_camera extrinsics/depth_to_<stream>.
+    // realsense2_camera extrinsics/depth_to_<stream>, for the streams the camera has, enabled
+    // or not (e.g. no accel or gyro on a D405).
     for ( QCRealSenseStream_e to :
           { QC_REALSENSE_STREAM_COLOR, QC_REALSENSE_STREAM_INFRA1, QC_REALSENSE_STREAM_INFRA2,
             QC_REALSENSE_STREAM_ACCEL, QC_REALSENSE_STREAM_GYRO } )
     {
         RealSenseExtrinsics_t ex;
-        if ( QC_STATUS_OK == pRs->GetExtrinsics( QC_REALSENSE_STREAM_DEPTH, to, ex ) )
+        if ( HasStream( dev, QC_REALSENSE_STREAM_DEPTH ) && HasStream( dev, to ) &&
+             ( QC_STATUS_OK == pRs->GetExtrinsics( QC_REALSENSE_STREAM_DEPTH, to, ex ) ) )
         {
             printf( "%s: extrinsics depth_to_%s translation (%.5f, %.5f, %.5f) rotation "
                     "[%.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f]\n",
@@ -750,6 +912,7 @@ void SampleRealSense::OnEvent( const QCNodeEventInfo_t &eventInfo )
     const auto *pImage = dynamic_cast<const RealSenseImageDescriptor_t *>( &bufDesc );
     const auto *pCloud = dynamic_cast<const PointCloudDescriptor_t *>( &bufDesc );
     const auto *pImu = dynamic_cast<const ImuDescriptor_t *>( &bufDesc );
+    const auto *pTf = dynamic_cast<const QRB::Memory::TFMessageDescriptor_t *>( &bufDesc );
 
     if ( QC_STATUS_OK != eventInfo.status )
     {
@@ -773,6 +936,10 @@ void SampleRealSense::OnEvent( const QCNodeEventInfo_t &eventInfo )
     else if ( ( nullptr != pImu ) && ( nullptr != pInfo ) )
     {
         OnImu( *pImu, pInfo->stream );
+    }
+    else if ( ( nullptr != pTf ) && ( nullptr != pInfo ) )
+    {
+        OnTf( *pTf, pInfo->stream );
     }
     else
     {
@@ -942,6 +1109,75 @@ void SampleRealSense::OnImu( const ImuDescriptor_t &imu, QCRealSenseStream_e str
         DescriptorRef_t descriptor = std::make_shared<ImuDescriptor_t>( imu );
         (void) ctx.pub.Publish( descriptor );
     }
+}
+
+void SampleRealSense::OnTf( const QRB::Memory::TFMessageDescriptor_t &tf,
+                            QCRealSenseStream_e stream )
+{
+    if ( m_bHz )
+    {
+        OnRate( stream );
+    }
+    if ( m_bEcho )
+    {
+        EchoTf( tf, stream );
+    }
+
+    StreamCtx &ctx = m_streams[stream];
+    if ( ctx.bPub && ( nullptr != tf.pBuf ) )
+    {
+        // The delivered transforms are node memory, valid during the callback only: publish a
+        // copy that owns its transforms, freed with the last reference.
+        struct TfCopy
+        {
+            QRB::Memory::TFMessageDescriptor_t desc;
+            std::vector<QRB::Memory::TransformStamped_t> storage;
+        };
+        auto copy = std::make_shared<TfCopy>();
+        copy->storage.resize( tf.transformCount );
+        if ( tf.transformCount > 0u )
+        {
+            // memcpy, as the offset of the delivered buffer need not align the array.
+            (void) memcpy( copy->storage.data(), tf.GetDataPtr(),
+                           tf.transformCount * sizeof( QRB::Memory::TransformStamped_t ) );
+        }
+        copy->desc = tf;
+        copy->desc.pBuf = copy->storage.data();
+        copy->desc.size = copy->storage.size() * sizeof( QRB::Memory::TransformStamped_t );
+        copy->desc.offset = 0;
+        copy->desc.validSize = copy->desc.size;
+        copy->desc.allocatorType = QC_MEMORY_ALLOCATOR_HEAP;
+        copy->desc.dmaHandle = 0;
+        DescriptorRef_t descriptor( copy, &copy->desc );
+        (void) ctx.pub.Publish( descriptor );
+    }
+}
+
+void SampleRealSense::EchoTf( const QRB::Memory::TFMessageDescriptor_t &tf,
+                              QCRealSenseStream_e stream )
+{
+    const uint64_t nsPerSec = 1000000000u;
+    const QRB::Memory::TransformStamped_t *pFirst = tf.GetTransformPtr( 0 );
+    const uint64_t stamp = ( nullptr != pFirst ) ? pFirst->timestampNs : 0u;
+
+    printf( "%s: %s stamp %" PRIu64 ".%09" PRIu64 " transforms %u\n", m_name.c_str(),
+            RealSenseStreamName( stream ), stamp / nsPerSec, stamp % nsPerSec, tf.transformCount );
+    // The static transforms once, in full; tf repeats them with a new stamp only.
+    if ( QC_REALSENSE_STREAM_TF_STATIC == stream )
+    {
+        for ( uint32_t i = 0; i < tf.transformCount; i++ )
+        {
+            QRB::Memory::TransformStamped_t t;
+            (void) memcpy( &t, tf.GetTransformPtr( i ), sizeof( t ) );
+            const auto &p = t.transform.translation;
+            const auto &q = t.transform.rotation;
+            printf( "%s:   %s -> %s translation (%.5f, %.5f, %.5f) rotation (%.5f, %.5f, %.5f, "
+                    "%.5f)\n",
+                    m_name.c_str(), t.frameId.CStr(), t.childFrameId.CStr(), p.x, p.y, p.z, q.x,
+                    q.y, q.z, q.w );
+        }
+    }
+    fflush( stdout );
 }
 
 void SampleRealSense::EchoImage( const RealSenseImageDescriptor_t &image )

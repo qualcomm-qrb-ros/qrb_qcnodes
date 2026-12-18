@@ -15,6 +15,9 @@ namespace Node
 namespace
 {
 
+/* The highest tfPublishRate: the transforms never change, a higher rate only costs callbacks. */
+constexpr double kMaxTfPublishRate = 1000.0;
+
 std::string Trim( const std::string &text )
 {
     const size_t first = text.find_first_not_of( " \t" );
@@ -153,6 +156,8 @@ QCStatus_e RealSenseConfig::VerifyAndSet( const std::string config, std::string 
                 dt.Get<double>( "angularVelocityCov", defaults.angularVelocityCov );
         cfg.interCamSyncMode = dt.Get<int>( "interCamSyncMode", defaults.interCamSyncMode );
         cfg.syncGroup = dt.Get<std::string>( "syncGroup", defaults.syncGroup );
+        cfg.publishTf = dt.Get<bool>( "publishTf", defaults.publishTf );
+        cfg.tfPublishRate = dt.Get<double>( "tfPublishRate", defaults.tfPublishRate );
         cfg.timeoutMs = dt.Get<uint32_t>( "timeoutMs", defaults.timeoutMs );
 
         if ( UINT32_MAX == id )
@@ -279,6 +284,13 @@ QCStatus_e RealSenseConfig::VerifyAndSet( const std::string config, std::string 
             errors += "invalid timeoutMs, ";
             status = QC_STATUS_BAD_ARGUMENTS;
         }
+        if ( ( false == std::isfinite( cfg.tfPublishRate ) ) || ( cfg.tfPublishRate < 0.0 ) ||
+             ( cfg.tfPublishRate > kMaxTfPublishRate ) )
+        {
+            errors += "tfPublishRate must be 0 (static only) to " +
+                      std::to_string( static_cast<int>( kMaxTfPublishRate ) ) + " Hz, ";
+            status = QC_STATUS_BAD_ARGUMENTS;
+        }
 
         std::vector<RealSenseOption_t> sensorOptions;
         if ( false == ParseSensorOptions( dt.Get<std::string>( "sensorOptions", "" ), sensorOptions,
@@ -377,6 +389,11 @@ QCStatus_e RealSenseConfig::GetOptions( std::string &options )
                              "-1 unchanged (default), 0 default, 1 master, 2 slave, ..." );
         dt.Set<std::string>( "static.syncGroup",
                              "Hardware sync group, one master per group, default default" );
+        dt.Set<std::string>( "static.publishTf",
+                             "Deliver the static transforms (TF_STATIC) at Start, default true" );
+        dt.Set<std::string>( "static.tfPublishRate",
+                             "Hz, > 0 also delivers the transforms (TF) at this rate, with "
+                             "publishTf, default 0" );
         dt.Set<std::string>( "static.sensorOptions",
                              "<module>.<option>=<value>,... e.g. depth_module.exposure=8500" );
         dt.Set<std::string>( "static.clock", "Timestamp clock, realtime (default) or monotonic" );

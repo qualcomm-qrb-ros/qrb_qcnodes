@@ -305,6 +305,69 @@ bool ValidStream( QCRealSenseStream_e stream )
     return ( stream > QC_REALSENSE_STREAM_NONE ) && ( stream < QC_REALSENSE_STREAM_COUNT );
 }
 
+/**
+ * @brief The streams of a camera (RealSenseDeviceInfo_t::streams), from the profiles of its
+ * sensors, with the criterion of FindProfile(): a stream type and, for the infrared, index 1 or 2.
+ * May throw (librealsense).
+ */
+std::vector<QCRealSenseStream_e> CameraStreams( const std::vector<rs2::sensor> &sensors )
+{
+    bool has[QC_REALSENSE_STREAM_COUNT] = {};
+    for ( const rs2::sensor &sensor : sensors )
+    {
+        for ( const rs2::stream_profile &p : sensor.get_stream_profiles() )
+        {
+            switch ( p.stream_type() )
+            {
+                case RS2_STREAM_COLOR:
+                    has[QC_REALSENSE_STREAM_COLOR] = true;
+                    break;
+                case RS2_STREAM_DEPTH:
+                    has[QC_REALSENSE_STREAM_DEPTH] = true;
+                    break;
+                case RS2_STREAM_INFRARED:
+                    if ( 1 == p.stream_index() )
+                    {
+                        has[QC_REALSENSE_STREAM_INFRA1] = true;
+                    }
+                    else if ( 2 == p.stream_index() )
+                    {
+                        has[QC_REALSENSE_STREAM_INFRA2] = true;
+                    }
+                    else
+                    {
+                        /* not an infrared stream of the node */
+                    }
+                    break;
+                case RS2_STREAM_ACCEL:
+                    has[QC_REALSENSE_STREAM_ACCEL] = true;
+                    break;
+                case RS2_STREAM_GYRO:
+                    has[QC_REALSENSE_STREAM_GYRO] = true;
+                    break;
+                default:
+                    /* not a stream of the node */
+                    break;
+            }
+        }
+    }
+    // The derived streams, made by the node from the physical ones.
+    has[QC_REALSENSE_STREAM_ALIGNED_DEPTH_TO_COLOR] =
+            has[QC_REALSENSE_STREAM_DEPTH] && has[QC_REALSENSE_STREAM_COLOR];
+    has[QC_REALSENSE_STREAM_POINTCLOUD] = has[QC_REALSENSE_STREAM_DEPTH];
+    has[QC_REALSENSE_STREAM_IMU] = has[QC_REALSENSE_STREAM_ACCEL] && has[QC_REALSENSE_STREAM_GYRO];
+
+    std::vector<QCRealSenseStream_e> streams;
+    for ( int s = QC_REALSENSE_STREAM_NONE + 1; s < QC_REALSENSE_STREAM_COUNT; s++ )
+    {
+        if ( has[s] )
+        {
+            streams.push_back( static_cast<QCRealSenseStream_e>( s ) );
+        }
+    }
+    return streams;
+}
+
 }   // namespace
 
 RealSenseImpl::RealSenseImpl( QCNodeID_t &nodeId, Logger &logger, RealSenseMonitoring &monitor )
@@ -396,6 +459,27 @@ RealSenseImpl::Initialize( const RealSenseConfig_t &config, QCNodeEventCallBack_
             {
                 ComputeCalibration();
                 ComputeStaticTransforms();
+                if ( m_config.publishTf )
+                {
+                    // The TF events point to node memory, sized once for the static transforms.
+                    m_tfStorage.assign( m_staticTfs.size(), TransformStamped_t() );
+                    m_tfDesc = QRB::Memory::TFMessageDescriptor_t();
+                    (void) m_tfDesc.name.Assign( "tf" );
+                    m_tfDesc.pBuf = m_tfStorage.data();
+                    m_tfDesc.size = m_tfStorage.size() * sizeof( TransformStamped_t );
+                    m_tfDesc.offset = 0;
+                    m_tfDesc.allocatorType = QC::Memory::QC_MEMORY_ALLOCATOR_HEAP;
+                    QC_INFO( "camera '%s': %u transforms on tf_static%s",
+                             m_config.cameraName.c_str(),
+                             static_cast<uint32_t>( m_staticTfs.size() ),
+                             ( m_config.tfPublishRate > 0.0 ) ? " and tf" : "" );
+                }
+                else if ( m_config.tfPublishRate > 0.0 )
+                {
+                    // As realsense2_camera: the rate has no effect without publish_tf.
+                    QC_WARN( "tfPublishRate %g Hz has no effect, publishTf is false",
+                             m_config.tfPublishRate );
+                }
                 m_bSyncFrames =
                         m_config.enableSync || m_config.alignDepth || m_config.enablePointcloud;
                 if ( m_config.alignDepth )
@@ -711,6 +795,7 @@ QCStatus_e RealSenseImpl::OpenDevice()
             }
         }
         info.sensors = m_modules;
+        info.streams = CameraStreams( m_sensors );
         info.depthScale = m_depthScale;
         m_sensorProfiles.assign( m_sensors.size(), std::vector<rs2::stream_profile>() );
         m_sensorOpen.assign( m_sensors.size(), false );
@@ -1362,11 +1447,20 @@ QCStatus_e RealSenseImpl::GetExtrinsics( QCRealSenseStream_e from, QCRealSenseSt
     {
         status = QC_STATUS_BAD_STATE;
     }
+    else if ( ( false == ValidStream( from ) ) || ( false == ValidStream( to ) ) )
+    {
+        QC_ERROR( "no extrinsics from stream %d to stream %d: invalid stream",
+                  static_cast<int>( from ), static_cast<int>( to ) );
+        status = QC_STATUS_BAD_ARGUMENTS;
+    }
     else if ( ( nullptr == pFrom ) || ( nullptr == pTo ) )
     {
-        QC_ERROR( "no extrinsics from %s to %s: the camera lacks the stream",
-                  RealSenseStreamName( from ), RealSenseStreamName( to ) );
-        status = QC_STATUS_BAD_ARGUMENTS;
+        // A misuse: RealSenseDeviceInfo_t::streams lists the streams the camera has.
+        QC_ERROR( "no extrinsics from %s to %s: camera '%s' has no %s stream",
+                  RealSenseStreamName( from ), RealSenseStreamName( to ),
+                  m_config.cameraName.c_str(),
+                  RealSenseStreamName( ( nullptr == pFrom ) ? from : to ) );
+        status = QC_STATUS_UNSUPPORTED;
     }
     else
     {
@@ -1474,7 +1568,9 @@ QCStatus_e RealSenseImpl::EnumerateDevices( std::vector<RealSenseDeviceInfo_t> &
             info.usbType = DeviceInfoString( dev, RS2_CAMERA_INFO_USB_TYPE_DESCRIPTOR );
             info.physicalPort = DeviceInfoString( dev, RS2_CAMERA_INFO_PHYSICAL_PORT );
             info.bConnected = true;
-            for ( const rs2::sensor &sensor : dev.query_sensors() )
+            const std::vector<rs2::sensor> sensors = dev.query_sensors();
+            info.streams = CameraStreams( sensors );
+            for ( const rs2::sensor &sensor : sensors )
             {
                 info.sensors.push_back( ModuleName( sensor ) );
                 if ( sensor.is<rs2::depth_sensor>() )
@@ -1593,6 +1689,17 @@ QCStatus_e RealSenseImpl::Start()
             m_bRunning = true;
         }
         m_watchdog = std::thread( &RealSenseImpl::WatchdogMain, this );
+
+        // realsense2_camera publish_tf: the static transforms once the sensors run, then, with
+        // tf_publish_rate > 0, the dynamic ones.
+        if ( m_config.publishTf )
+        {
+            {
+                std::lock_guard<std::mutex> lock( m_tfLock );
+                m_bTfRunning = true;
+            }
+            m_tfThread = std::thread( &RealSenseImpl::TfMain, this );
+        }
     }
 
     return status;
@@ -2311,9 +2418,11 @@ QCStatus_e RealSenseImpl::ReleaseFrame( QCFrameDescriptorNodeIfs &frameDesc )
         status = QC_STATUS_BAD_STATE;
     }
     else if ( ( nullptr != dynamic_cast<const ImuDescriptor_t *>( &bufDesc ) ) ||
-              ( nullptr != dynamic_cast<const RealSenseFrameInfo_t *>( &bufDesc ) ) )
+              ( nullptr != dynamic_cast<const RealSenseFrameInfo_t *>( &bufDesc ) ) ||
+              ( nullptr != dynamic_cast<const QRB::Memory::TFMessageDescriptor_t *>( &bufDesc ) ) )
     {
-        /* An IMU sample or a frame info holds no buffer: nothing to give back. */
+        /* An IMU sample, the transforms (node memory) or a frame info hold no buffer of the
+         * application: nothing to give back. */
     }
     else
     {
@@ -2385,8 +2494,98 @@ void RealSenseImpl::WatchdogMain()
     }
 }
 
+void RealSenseImpl::TfMain()
+{
+    // realsense2_camera publishStaticTransforms(): the static transforms once, as the sensors
+    // start.
+    uint64_t staticCount = 0;
+    DeliverTf( QC_REALSENSE_STREAM_TF_STATIC, staticCount++ );
+
+    // realsense2_camera publishDynamicTransforms(): with tf_publish_rate > 0, the same transforms
+    // every 1 / rate seconds, stamped now. The first one is one period after the start. A fixed
+    // schedule keeps the rate from drifting with the time the callback takes.
+    if ( m_config.tfPublishRate > 0.0 )
+    {
+        const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double>( 1.0 / m_config.tfPublishRate ) );
+        auto next = std::chrono::steady_clock::now() + period;
+        uint64_t count = 0;
+        std::unique_lock<std::mutex> lock( m_tfLock );
+
+        while ( m_bTfRunning )
+        {
+            if ( m_tfCv.wait_until( lock, next, [this]() { return false == m_bTfRunning; } ) )
+            {
+                break;
+            }
+            lock.unlock();
+            DeliverTf( QC_REALSENSE_STREAM_TF, count++ );
+            lock.lock();
+
+            next += period;
+            const auto now = std::chrono::steady_clock::now();
+            if ( next <= now )
+            {
+                // The callback held the thread for more than a period: do not burst to catch up.
+                next = now + period;
+            }
+        }
+    }
+}
+
+void RealSenseImpl::DeliverTf( QCRealSenseStream_e stream, uint64_t count )
+{
+    if ( m_staticTfs.empty() || ( m_tfStorage.size() != m_staticTfs.size() ) )
+    {
+        return;
+    }
+
+    const int64_t nowNs = ToClockNs( ClockNs( CLOCK_REALTIME ) );
+    const uint64_t now = ( nowNs < 0 ) ? 0u : static_cast<uint64_t>( nowNs );
+    for ( size_t i = 0; i < m_staticTfs.size(); i++ )
+    {
+        m_tfStorage[i] = m_staticTfs[i];
+        if ( QC_REALSENSE_STREAM_TF == stream )
+        {
+            // /tf carries the stamp of the publication, /tf_static the one of Initialize().
+            m_tfStorage[i].timestampNs = now;
+        }
+    }
+    m_tfDesc.transformCount = static_cast<uint32_t>( m_tfStorage.size() );
+    m_tfDesc.validSize =
+            QRB::Memory::TFMessageDescriptor_t::CalcBufferSize( m_tfDesc.transformCount );
+
+    FrameTiming timing;
+    timing.frameNumber = count;
+    timing.stampNs = m_tfStorage[0].timestampNs;
+    timing.sensorMs = static_cast<double>( timing.stampNs ) / static_cast<double>( kNsPerMs );
+    timing.domain = QC_REALSENSE_TIMESTAMP_DOMAIN_SYSTEM_TIME;
+    timing.hostReceiveNs = now;
+
+    RealSenseFrameInfo_t info;
+    FillInfo( info, stream, timing );
+    m_monitor.OnFrame( stream, timing.stampNs, count );
+    Deliver( m_tfDesc, info );
+}
+
+void RealSenseImpl::StopTf()
+{
+    {
+        std::lock_guard<std::mutex> lock( m_tfLock );
+        m_bTfRunning = false;
+    }
+    m_tfCv.notify_all();
+    if ( m_tfThread.joinable() )
+    {
+        m_tfThread.join();
+    }
+}
+
 void RealSenseImpl::StopStreaming()
 {
+    // No transforms after Stop(): the TF thread ends before the sensors.
+    StopTf();
+
     {
         std::lock_guard<std::mutex> lock( m_watchdogLock );
         m_bRunning = false;
@@ -2477,6 +2676,9 @@ void RealSenseImpl::Reset()
     m_sensors.clear();
     m_modules.clear();
     m_staticTfs.clear();
+    // The TF thread is stopped: no event points to the storage any more.
+    m_tfDesc = QRB::Memory::TFMessageDescriptor_t();
+    m_tfStorage.clear();
     m_device.reset();
     m_ctx.reset();
     m_watch.reset();
