@@ -40,6 +40,7 @@ namespace Node
  *    the callback. The buffer state is protected by m_bufLock, which is never held while the
  *    callback runs.
  *  - The watchdog thread counts the periods of timeoutMs without any sample.
+ *  - With publishTf, the TF thread delivers the transforms, through m_callbackLock as the samples.
  *  - librealsense calls OnDevicesChanged() from its own thread when a camera is connected or
  *    disconnected.
  */
@@ -159,6 +160,9 @@ private:
     void ReleaseBuffer( QCRealSenseStream_e stream, uint32_t index );
 
     void WatchdogMain();
+    void TfMain();
+    void DeliverTf( QCRealSenseStream_e stream, uint64_t count );
+    void StopTf();
     void StopStreaming();
     void Reset();
 
@@ -219,6 +223,15 @@ private:
     std::mutex m_watchdogLock;
     std::condition_variable m_watchdogCv;
     bool m_bRunning = false;
+
+    /* publishTf: the TF thread delivers TF_STATIC at Start(), then TF at tfPublishRate. Only that
+     * thread writes the storage and the descriptor pointing to it, between Start() and Stop(). */
+    std::vector<QRB::Memory::TransformStamped_t> m_tfStorage;
+    QRB::Memory::TFMessageDescriptor_t m_tfDesc;
+    std::thread m_tfThread;
+    std::mutex m_tfLock;
+    std::condition_variable m_tfCv;
+    bool m_bTfRunning = false;
 };
 
 }   // namespace Node

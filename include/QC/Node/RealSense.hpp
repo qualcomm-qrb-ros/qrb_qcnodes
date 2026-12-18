@@ -64,6 +64,19 @@
  *   unknown (orientation_covariance[0] = -1). The id of the ImuDescriptor_t is the librealsense
  *   frame number of the sample (the gyro one for IMU): a gap is a lost sample.
  *
+ * Transforms (realsense2_camera publish_tf and tf_publish_rate): with publishTf, the node delivers
+ * the transforms of GetStaticTransforms() as a QRB::Memory::TFMessageDescriptor_t at index 0:
+ *   - TF_STATIC (realsense2_camera /tf_static): once per Start(), with the stamps of
+ *     Initialize();
+ *   - TF (realsense2_camera /tf): with tfPublishRate > 0, the same transforms every
+ *     1 / tfPublishRate seconds, stamped with the time of the event in the configured clock. The
+ *     first one is delivered one period after Start().
+ *   Like the IMU samples, the transforms need no buffer: the descriptor points to node memory
+ *   (QC_MEMORY_ALLOCATOR_HEAP) and is valid during the callback only, the application copies it
+ *   if it keeps it. The frameNumber of the RealSenseFrameInfo_t counts the events of the stream
+ *   from 0 at each Start(). publishTf is true and tfPublishRate 0 by default, as in
+ *   realsense2_camera; with publishTf false, tfPublishRate has no effect.
+ *
  * Timestamps (as realsense2_camera): timestampNs is the frame timestamp of librealsense, in the
  * system or global time domain host time, and in the hardware clock domain the camera clock
  * mapped to the host time at the first frame (re-mapped when the camera clock resets). The
@@ -112,6 +125,8 @@
  *     "linearAccelCov": 0.01, "angularVelocityCov": 0.01,
  *     "interCamSyncMode": -1,     // -1 unchanged, 0 default, 1 master, 2 slave, ...
  *     "syncGroup": "default",
+ *     "publishTf": true,          // deliver the TF_STATIC transforms at Start()
+ *     "tfPublishRate": 0.0,       // Hz, > 0 also delivers the TF transforms at this rate
  *     "sensorOptions": "",        // e.g.
  * "depth_module.exposure=8500,rgb_camera.enable_auto_exposure=0" "clock": "realtime",        //
  * realtime (ROS time) or monotonic "timeoutMs": 1000           // report a timeout after this long
@@ -212,6 +227,8 @@ typedef enum
     QC_REALSENSE_STREAM_GYRO,
     QC_REALSENSE_STREAM_IMU, /**< accel and gyro united */
     QC_REALSENSE_STREAM_POINTCLOUD,
+    QC_REALSENSE_STREAM_TF_STATIC, /**< the static transforms, once per Start() */
+    QC_REALSENSE_STREAM_TF,        /**< the same transforms at tfPublishRate */
     QC_REALSENSE_STREAM_COUNT
 } QCRealSenseStream_e;
 
@@ -219,8 +236,8 @@ typedef enum
 inline const char *RealSenseStreamName( QCRealSenseStream_e stream )
 {
     static const char *kNames[QC_REALSENSE_STREAM_COUNT] = {
-            "",     "color", "depth",     "aligned_depth_to_color", "infra1", "infra2", "accel",
-            "gyro", "imu",   "pointcloud" };
+            "",     "color", "depth",      "aligned_depth_to_color", "infra1", "infra2", "accel",
+            "gyro", "imu",   "pointcloud", "tf_static",              "tf" };
     return ( ( stream > QC_REALSENSE_STREAM_NONE ) && ( stream < QC_REALSENSE_STREAM_COUNT ) )
                    ? kNames[stream]
                    : "";
@@ -488,6 +505,8 @@ typedef struct RealSenseConfig_s : public QCNodeConfigBase_t
 
     int interCamSyncMode = -1; /**< -1: unchanged, 0 default, 1 master, 2 slave, ... */
     std::string syncGroup = "default";
+    bool publishTf = true;       /**< Deliver TF_STATIC at Start() (realsense2_camera publish_tf) */
+    double tfPublishRate = 0.0;  /**< Hz, > 0 also delivers TF (tf_publish_rate), with publishTf */
     std::vector<RealSenseOption_t> sensorOptions; /**< Set in this order before streaming */
 
     QCRealSenseClock_e clock = QC_REALSENSE_CLOCK_REALTIME;
