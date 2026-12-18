@@ -25,6 +25,10 @@
  * With info true it prints, after Initialize, the camera, the CameraInfo of each enabled image
  * stream, the extrinsics and the static transforms (the realsense2_camera latched topics).
  *
+ * A numeric attribute must be a number and nothing more, in its range: an integer is decimal (a
+ * leading 0 is not octal) or 0x hexadecimal. An invalid one fails Init() with
+ * invalid <attribute> "<value>": <what is expected>.
+ *
  * Attributes (realsense2_camera parameter in brackets):
  *   serial       : the camera serial number, default "" (first camera found) [serial_no]
  *   camera_name  : the logical camera name and frame id prefix, default camera [camera_name]
@@ -59,7 +63,7 @@
  *   tf_publish_rate : Hz, > 0 also delivers the same transforms stamped now (tf) at this rate,
  *                  with publish_tf, default 0 [tf_publish_rate]
  *   clock        : realtime (default) or monotonic
- *   buffer_num   : buffers per image stream and for the pointcloud, default 4
+ *   buffer_num   : buffers per image stream and for the pointcloud, 1 to 16, default 4
  *   timeout_ms   : time without any sample reported as a timeout, default 1000
  *   hz           : print the rate of each stream once a second, default false
  *   echo         : print the samples, default true, or false with hz
@@ -115,10 +119,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -154,6 +161,25 @@ public:
     QCStatus_e Deinit() override;
 
 private:
+    /**
+     * @brief The integer attribute @p key, from @p minV to @p maxV, or @p defaultV if not given.
+     * Decimal (a leading 0 is not octal) or 0x hexadecimal, nothing else: SampleIF::Get() would
+     * take "4abc" as 4, "010" as 8 and wrap "4294967297" to 1. An invalid value is logged with
+     * the value given and sets m_bBadAttribute; defaultV is then returned.
+     */
+    int64_t GetInteger( SampleConfig_t &config, const char *key, int64_t defaultV, int64_t minV,
+                        int64_t maxV );
+
+    /** @brief A uint32_t attribute: GetInteger() from 0 to UINT32_MAX. */
+    uint32_t GetU32( SampleConfig_t &config, const char *key, uint32_t defaultV )
+    {
+        return static_cast<uint32_t>( GetInteger( config, key, defaultV, 0, UINT32_MAX ) );
+    }
+
+    /** @brief The real number attribute @p key, finite, as GetInteger(), @p defaultV if not given.
+     */
+    double GetReal( SampleConfig_t &config, const char *key, double defaultV );
+
     /**
      * @brief Gives buffers back to the node. Shared with the published descriptors, which a
      * subscriber may drop after the node is gone: the release is then skipped.
@@ -243,6 +269,7 @@ private:
     bool m_bEcho = true;
     bool m_bHz = false;
     bool m_bInfo = false;
+    bool m_bBadAttribute = false; /* An attribute of Init() is invalid */
     uint32_t m_bufferNum = 4;
     /* Updated from the node callback, which the node serializes, and printed from it. */
     StreamCtx m_streams[QC_REALSENSE_STREAM_COUNT];
@@ -270,6 +297,87 @@ void SampleRealSense::Releaser::Release( QCBufferDescriptorBase_t &bufDesc )
     }
 }
 
+int64_t SampleRealSense::GetInteger( SampleConfig_t &config, const char *key, int64_t defaultV,
+                                     int64_t minV, int64_t maxV )
+{
+    int64_t value = defaultV;
+    if ( 0 < config.count( key ) )
+    {
+        const std::string text = Get( config, key, "" );
+        const char *p = text.c_str();
+        while ( ( ' ' == *p ) || ( '\t' == *p ) )
+        {
+            p++;
+        }
+        const bool bNegative = ( '-' == *p );
+        if ( ( '-' == *p ) || ( '+' == *p ) )
+        {
+            p++;
+        }
+        int base = 10;
+        if ( ( '0' == p[0] ) && ( ( 'x' == p[1] ) || ( 'X' == p[1] ) ) )
+        {
+            base = 16;
+            p += 2;
+        }
+        // A digit of the base right after the sign and 0x: strtoull() would skip spaces, take
+        // its own sign, and give 0 for no digit at all.
+        const bool bDigit = ( 16 == base )
+                                    ? ( 0 != std::isxdigit( static_cast<unsigned char>( *p ) ) )
+                                    : ( 0 != std::isdigit( static_cast<unsigned char>( *p ) ) );
+        char *pEnd = nullptr;
+        errno = 0;
+        const unsigned long long magnitude = bDigit ? std::strtoull( p, &pEnd, base ) : 0;
+        const bool bOverflow =
+                ( ERANGE == errno ) || ( magnitude > static_cast<unsigned long long>( INT64_MAX ) );
+        while ( bDigit && ( ( ' ' == *pEnd ) || ( '\t' == *pEnd ) ) )
+        {
+            pEnd++;
+        }
+        const int64_t parsed =
+                bNegative ? -static_cast<int64_t>( magnitude ) : static_cast<int64_t>( magnitude );
+        if ( ( false == bDigit ) || ( '\0' != *pEnd ) || bOverflow || ( parsed < minV ) ||
+             ( parsed > maxV ) )
+        {
+            QC_ERROR( "invalid %s \"%s\": an integer from %" PRId64 " to %" PRId64, key,
+                      text.c_str(), minV, maxV );
+            m_bBadAttribute = true;
+        }
+        else
+        {
+            value = parsed;
+        }
+    }
+    return value;
+}
+
+double SampleRealSense::GetReal( SampleConfig_t &config, const char *key, double defaultV )
+{
+    double value = defaultV;
+    if ( 0 < config.count( key ) )
+    {
+        const std::string text = Get( config, key, "" );
+        char *pEnd = nullptr;
+        errno = 0;
+        const double parsed = std::strtod( text.c_str(), &pEnd );
+        while ( ( nullptr != pEnd ) && ( ( ' ' == *pEnd ) || ( '\t' == *pEnd ) ) )
+        {
+            pEnd++;
+        }
+        if ( text.empty() || ( pEnd == text.c_str() ) || ( '\0' != *pEnd ) || ( ERANGE == errno ) ||
+             ( false == std::isfinite( parsed ) ) )
+        {
+            QC_ERROR( "invalid %s \"%s\": a number", key, text.c_str() );
+            m_bBadAttribute = true;
+        }
+        else
+        {
+            value = parsed;
+        }
+    }
+    return value;
+}
+
 QCStatus_e SampleRealSense::Init( std::string name, SampleConfig_t &config )
 {
     QCStatus_e ret = SampleIF::Init( name, QC_NODE_TYPE_REALSENSE );
@@ -294,27 +402,29 @@ QCStatus_e SampleRealSense::Init( std::string name, SampleConfig_t &config )
         const std::string unite = Get( config, "unite_imu_method", "copy" );
         const bool bRawImu = Get( config, "raw_imu", false );
         const bool bUnited = bAccel && bGyro && ( "none" != unite );
-        const uint32_t colorFps = Get( config, "color_fps", (uint32_t) 30 );
-        const uint32_t depthFps = Get( config, "depth_fps", (uint32_t) 30 );
-        const uint32_t infraFps = Get( config, "infra_fps", (uint32_t) 30 );
-        const uint32_t gyroFps = Get( config, "gyro_fps", (uint32_t) 0 );
-        const uint32_t accelFps = Get( config, "accel_fps", (uint32_t) 0 );
+        // The numbers are parsed strictly here; their meaning is checked by the node.
+        const uint32_t colorFps = GetU32( config, "color_fps", 30 );
+        const uint32_t depthFps = GetU32( config, "depth_fps", 30 );
+        const uint32_t infraFps = GetU32( config, "infra_fps", 30 );
+        const uint32_t gyroFps = GetU32( config, "gyro_fps", 0 );
+        const uint32_t accelFps = GetU32( config, "accel_fps", 0 );
         const bool bPublishTf = Get( config, "publish_tf", true );
-        const double tfRate = static_cast<double>( Get( config, "tf_publish_rate", 0.0f ) );
+        const double tfRate = GetReal( config, "tf_publish_rate", 0.0 );
 
         m_bHz = Get( config, "hz", false );
         m_bEcho = Get( config, "echo", !m_bHz );
         m_bInfo = Get( config, "info", false );
-        m_bufferNum = Get( config, "buffer_num", (uint32_t) 4 );
+        m_bufferNum = static_cast<uint32_t>(
+                GetInteger( config, "buffer_num", 4, 1, QC_REALSENSE_MAX_BUFFERS ) );
         bAlign = Get( config, "align_depth", false );
         bPointcloud = Get( config, "pointcloud", false );
         bTexture = ( "none" != Get( config, "pointcloud_texture", "color" ) );
-        colorWidth = Get( config, "color_width", (uint32_t) 640 );
-        colorHeight = Get( config, "color_height", (uint32_t) 480 );
-        depthWidth = Get( config, "depth_width", (uint32_t) 640 );
-        depthHeight = Get( config, "depth_height", (uint32_t) 480 );
-        infraWidth = Get( config, "infra_width", (uint32_t) 640 );
-        infraHeight = Get( config, "infra_height", (uint32_t) 480 );
+        colorWidth = GetU32( config, "color_width", 640 );
+        colorHeight = GetU32( config, "color_height", 480 );
+        depthWidth = GetU32( config, "depth_width", 640 );
+        depthHeight = GetU32( config, "depth_height", 480 );
+        infraWidth = GetU32( config, "infra_width", 640 );
+        infraHeight = GetU32( config, "infra_height", 480 );
         colorFormat = Get( config, "color_format", QC_REALSENSE_ENCODING_RGB8 );
         infraFormat = Get( config, "infra_format", QC_REALSENSE_ENCODING_MONO8 );
 
@@ -390,17 +500,17 @@ QCStatus_e SampleRealSense::Init( std::string name, SampleConfig_t &config )
         dt.Set<std::string>( "static.uniteImuMethod", unite );
         dt.Set<bool>( "static.rawImu", bRawImu );
         dt.Set<int32_t>( "static.interCamSyncMode",
-                         Get( config, "inter_cam_sync_mode", (int32_t) -1 ) );
+                         static_cast<int32_t>( GetInteger( config, "inter_cam_sync_mode", -1,
+                                                           INT32_MIN, INT32_MAX ) ) );
         dt.Set<std::string>( "static.syncGroup", Get( config, "sync_group", "default" ) );
         dt.Set<bool>( "static.publishTf", bPublishTf );
         dt.Set<double>( "static.tfPublishRate", tfRate );
         dt.Set<std::string>( "static.sensorOptions", Get( config, "sensor_options", "" ) );
         dt.Set<std::string>( "static.clock", Get( config, "clock", "realtime" ) );
-        dt.Set<uint32_t>( "static.timeoutMs", Get( config, "timeout_ms", (uint32_t) 1000 ) );
+        dt.Set<uint32_t>( "static.timeoutMs", GetU32( config, "timeout_ms", 1000 ) );
 
-        if ( ( 0 == m_bufferNum ) || ( m_bufferNum > QC_REALSENSE_MAX_BUFFERS ) )
+        if ( m_bBadAttribute )
         {
-            QC_ERROR( "buffer_num must be 1 to %u", QC_REALSENSE_MAX_BUFFERS );
             ret = QC_STATUS_BAD_ARGUMENTS;
         }
         if ( Get( config, "list_devices", false ) )
