@@ -8,12 +8,20 @@
  * The sample allocates buffer_num DMA buffers for each enabled image stream and the pointcloud,
  * gives them to the RealSense node and starts the camera. For every sample delivered through the
  * node callback it:
- *  - prints it, if echo is true (like `ros2 topic echo`; one IMU sample out of 100);
- *  - measures the rate of its stream, if hz is true (like `ros2 topic hz`): once a second, and
- *    again at Stop, each enabled stream prints its configured profile, its average rate, the
- *    min/max/std dev of the intervals between the samples as they arrive, and the window, e.g.
+ *  - prints it, if echo is true (like `ros2 topic echo`; one IMU sample out of 100), with the
+ *    camera control metadata of the frame (as the realsense2_camera <stream>/metadata topic):
+ *    the values the camera used for it, e.g. actual_exposure=8500 gain_level=16 auto_exposure=0;
+ *  - measures the rate of its stream, if hz is true (like `ros2 topic hz`): once a second, from a
+ *    timer every hz_period seconds (default 1), whether samples arrive or not, each enabled
+ *    stream prints its configured profile, its average rate since Start, the min/max/std dev of
+ *    the intervals between the samples as they arrive, the window and the rate of the last
+ *    hz_period seconds, e.g.
  *      rs0: color 640x480    average rate: 30.002  min: 0.032s max: 0.035s std dev: 0.00045s
- *      window: 299   (on one line);
+ *      window: 299   last 1s: 30.000   (on one line);
+ *    a stream without a sample in the last hz_period prints
+ *      rs0: color 640x480    no new samples for 3.0s   last 1s: 0.000
+ *    (as `ros2 topic hz` "no new messages"). At Stop it prints the averages again, with
+ *    "last sample <n>s before Stop" for a stream that had stopped;
  *  - writes one line per sample to frame_log, if set, for the frame and synchronization checks
  *    (tests/tools/realsense_sync_report.py);
  *  - publishes it on the DataBroker topic of its stream (<stream>_topic), if set, as a
@@ -23,7 +31,10 @@
  *    drops it;
  *  - otherwise gives the buffer back to the node at once.
  * With info true it prints, after Initialize, the camera, the CameraInfo of each enabled image
- * stream, the extrinsics and the static transforms (the realsense2_camera latched topics).
+ * stream, the extrinsics and the static transforms (the realsense2_camera latched topics), and,
+ * after Start, every sensor option with its current value, read from the camera (as
+ * `ros2 param dump`). Init logs the buffers allocated for buffer_num, e.g.
+ *   buffer_num 16: color 16 x 921600 B, depth 16 x 614400 B; 23.4 MB of DMA memory
  *
  * A numeric attribute must be a number and nothing more, in its range: an integer is decimal (a
  * leading 0 is not octal) or 0x hexadecimal. An invalid one fails Init() with
@@ -34,7 +45,8 @@
  *   camera_name  : the logical camera name and frame id prefix, default camera [camera_name]
  *   list_devices : print the connected cameras and their streams at Init, default false
  *   info         : print the camera and its streams, CameraInfo, extrinsics (of the streams
- *                  the camera has) and TF at Init, default false
+ *                  the camera has) and TF at Init, and every sensor option after Start,
+ *                  default false
  *   color        : enable the color stream, default true [enable_color]
  *   color_width, color_height, color_fps : default 640, 480, 30 [rgb_camera.color_profile]
  *   color_format : rgb8 (default), bgr8, rgba8, bgra8, yuv422_yuy2 [rgb_camera.color_format]
@@ -65,13 +77,17 @@
  *   clock        : realtime (default) or monotonic
  *   buffer_num   : buffers per image stream and for the pointcloud, 1 to 16, default 4
  *   timeout_ms   : time without any sample reported as a timeout, default 1000
- *   hz           : print the rate of each stream once a second, default false
+ *   hz           : print the rate of each stream every hz_period seconds, default false
+ *   hz_period    : seconds between two rate prints, 0.1 to 3600, default 1
  *   echo         : print the samples, default true, or false with hz
  *   <stream>_topic : DataBroker topic of the descriptors of a stream, for color, depth,
  *                  aligned_depth, infra1, infra2, pointcloud, imu, accel, gyro, tf_static and tf,
  *                  default "". tf_static and tf carry a QRB::Memory::TFMessageDescriptor_t (heap
  *                  memory). The DataBroker keeps no message for a later subscriber: tf_static is
- *                  published once per Start, subscribe before, or take tf with tf_publish_rate
+ *                  published once per Start, subscribe before, or take tf with tf_publish_rate.
+ *                  The pointcloud (a QRB::Memory::PointCloudDescriptor_t) is on pointcloud_topic
+ *                  only: record and check it with the MsgRecorder sample (ply_every, points_every),
+ *                  not with the Recorder, which takes DataFrames_t and so sees another topic
  *   <stream>_frames_topic : DataBroker topic of DataFrames_t, for color, depth, aligned_depth,
  *                  infra1 and infra2: rgb8 / bgr8 color as a QC ImageDescriptor_t RGB888 /
  *                  BGR888 sharing the buffer, the others as a BufferDescriptor_t; frameId the
@@ -81,7 +97,10 @@
  *   frame_log    : write every sample to this CSV file, default "" (none):
  *                  camera_name,serial,stream,frame_number,timestamp_ns,sensor_timestamp_ms,
  *                  timestamp_domain,metadata_sensor_timestamp_us,host_receive_ns
- *   log_level    : the node log level, default ERROR
+ *   log_level    : the node log level, default ERROR; INFO also logs the sensor_options as set
+ *                  at Init and as the camera runs with them after Start. The camera keeps an
+ *                  option until it is powered off: one not in sensor_options keeps the value of
+ *                  the previous run
  *
  * Examples:
  *   # print color and depth frames
@@ -124,6 +143,7 @@
 #include <chrono>
 #include <cinttypes>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -131,6 +151,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -220,10 +241,13 @@ private:
         double sumSq = 0.0;
         double min = 0.0;
         double max = 0.0;
+        uint64_t periodSamples = 0; /* samples since the last live print */
 
         void Reset();
         void Add( std::chrono::steady_clock::time_point now );
         void Print( const std::string &sampleName ) const;
+        void PrintLive( const std::string &sampleName, std::chrono::steady_clock::time_point now,
+                        double periodSec, double configuredSec );
     };
 
     /** @brief What the sample does with one stream. */
@@ -231,6 +255,8 @@ private:
     {
         bool bEnabled = false;
         RateStats rate;
+        /* Steady clock time of the last sample, in ns, 0 before the first: for the Stop line. */
+        std::atomic<int64_t> lastSampleNs{ 0 };
         DataPublisher<DescriptorRef_t> pub;
         bool bPub = false;
         DataPublisher<DataFrames_t> framesPub;
@@ -242,19 +268,23 @@ private:
     QCStatus_e AllocateClouds( uint32_t width, uint32_t height, bool bTexture );
     void PrintDevices();
     void PrintInfo();
+    void PrintOptions();
+    void PrintBuffers();
     void PublishFrames( DataPublisher<DataFrames_t> &pub, const RealSenseImageDescriptor_t &image,
                         const std::shared_ptr<ReleaseToken> &token );
     void OnEvent( const QCNodeEventInfo_t &eventInfo );
-    void OnImage( const RealSenseImageDescriptor_t &image );
-    void OnCloud( const PointCloudDescriptor_t &cloud );
+    void OnImage( const RealSenseImageDescriptor_t &image, const RealSenseFrameInfo_t *pInfo );
+    void OnCloud( const PointCloudDescriptor_t &cloud, const RealSenseFrameInfo_t *pInfo );
     void OnImu( const ImuDescriptor_t &imu, QCRealSenseStream_e stream );
     void OnTf( const QRB::Memory::TFMessageDescriptor_t &tf, QCRealSenseStream_e stream );
     void EchoTf( const QRB::Memory::TFMessageDescriptor_t &tf, QCRealSenseStream_e stream );
     void LogFrame( const RealSenseFrameInfo_t &info );
-    void EchoImage( const RealSenseImageDescriptor_t &image );
-    void EchoCloud( const PointCloudDescriptor_t &cloud );
+    void EchoImage( const RealSenseImageDescriptor_t &image, const RealSenseFrameInfo_t *pInfo );
+    void EchoCloud( const PointCloudDescriptor_t &cloud, const RealSenseFrameInfo_t *pInfo );
     void EchoImu( const ImuDescriptor_t &imu, QCRealSenseStream_e stream );
     void OnRate( QCRealSenseStream_e stream );
+    void RateMain();
+    void StopRateThread();
     void PrintRates();
     void FreeBuffers();
 
@@ -271,8 +301,14 @@ private:
     bool m_bInfo = false;
     bool m_bBadAttribute = false; /* An attribute of Init() is invalid */
     uint32_t m_bufferNum = 4;
-    /* Updated from the node callback, which the node serializes, and printed from it. */
     StreamCtx m_streams[QC_REALSENSE_STREAM_COUNT];
+    /* hz: the rates are updated from the node callback and printed once a second by the rate
+     * thread, whether samples arrive or not, under m_rateLock. */
+    std::mutex m_rateLock;
+    std::condition_variable m_rateCv;
+    std::thread m_rateThread;
+    bool m_bRateRunning = false;
+    double m_hzPeriod = 1.0; /* seconds between two rate prints */
     std::chrono::steady_clock::time_point m_lastRatePrint;
     uint64_t m_imuCount = 0;
 
@@ -412,6 +448,13 @@ QCStatus_e SampleRealSense::Init( std::string name, SampleConfig_t &config )
         const double tfRate = GetReal( config, "tf_publish_rate", 0.0 );
 
         m_bHz = Get( config, "hz", false );
+        m_hzPeriod = GetReal( config, "hz_period", 1.0 );
+        if ( ( m_hzPeriod < 0.1 ) || ( m_hzPeriod > 3600.0 ) )
+        {
+            QC_ERROR( "invalid hz_period \"%s\": seconds from 0.1 to 3600",
+                      Get( config, "hz_period", "" ).c_str() );
+            m_bBadAttribute = true;
+        }
         m_bEcho = Get( config, "echo", !m_bHz );
         m_bInfo = Get( config, "info", false );
         m_bufferNum = static_cast<uint32_t>(
@@ -666,6 +709,7 @@ QCStatus_e SampleRealSense::Init( std::string name, SampleConfig_t &config )
     {
         m_releaser = std::make_shared<Releaser>();
         m_releaser->pNode = m_node.get();
+        PrintBuffers();
         if ( m_bInfo )
         {
             PrintInfo();
@@ -769,6 +813,29 @@ std::string StreamList( const RealSenseDeviceInfo_t &dev )
 bool HasStream( const RealSenseDeviceInfo_t &dev, QCRealSenseStream_e stream )
 {
     return dev.streams.end() != std::find( dev.streams.begin(), dev.streams.end(), stream );
+}
+
+/**
+ * @brief The camera control metadata of a frame for the echo line, e.g.
+ * ", actual_exposure=8500 gain_level=16 auto_exposure=0 ...", or "" if the camera reports none.
+ */
+std::string MetadataText( const RealSenseFrameInfo_t *pInfo )
+{
+    std::string text;
+    if ( nullptr != pInfo )
+    {
+        for ( int i = 0; i < QC_REALSENSE_METADATA_COUNT; i++ )
+        {
+            if ( pInfo->metadata.bValid[i] )
+            {
+                text += ( text.empty() ? ", " : " " ) +
+                        std::string(
+                                RealSenseMetadataName( static_cast<QCRealSenseMetadata_e>( i ) ) ) +
+                        "=" + std::to_string( pInfo->metadata.value[i] );
+            }
+        }
+    }
+    return text;
 }
 }   // namespace
 
@@ -886,19 +953,111 @@ void SampleRealSense::PrintInfo()
     fflush( stdout );
 }
 
+void SampleRealSense::PrintBuffers()
+{
+    std::string text;
+    double total = 0.0;
+
+    for ( int s = QC_REALSENSE_STREAM_COLOR; s < QC_REALSENSE_STREAM_COUNT; s++ )
+    {
+        const QCRealSenseStream_e stream = static_cast<QCRealSenseStream_e>( s );
+        uint32_t count = 0;
+        size_t size = 0;
+        if ( QC_REALSENSE_STREAM_POINTCLOUD == stream )
+        {
+            count = static_cast<uint32_t>( m_clouds.size() );
+            size = m_clouds.empty() ? 0u : m_clouds.front().size;
+        }
+        else
+        {
+            for ( const RealSenseImageDescriptor_t &image : m_images )
+            {
+                if ( stream == image.stream )
+                {
+                    count++;
+                    size = image.size;
+                }
+            }
+        }
+        if ( count > 0u )
+        {
+            text += ( text.empty() ? "" : ", " ) + std::string( RealSenseStreamName( stream ) ) +
+                    " " + std::to_string( count ) + " x " + std::to_string( size ) + " B";
+            total += static_cast<double>( count ) * static_cast<double>( size );
+        }
+    }
+    QC_INFO( "buffer_num %u: %s; %.1f MB of DMA memory", m_bufferNum,
+             text.empty() ? "no buffer" : text.c_str(), total / ( 1024.0 * 1024.0 ) );
+}
+
+void SampleRealSense::PrintOptions()
+{
+    RealSense *pRs = dynamic_cast<RealSense *>( m_node.get() );
+    std::vector<RealSenseOptionInfo_t> options;
+    const char *n = m_name.c_str();
+
+    if ( ( nullptr == pRs ) || ( QC_STATUS_OK != pRs->GetSensorOptions( options ) ) )
+    {
+        printf( "%s: failed to read the sensor options\n", n );
+    }
+    else
+    {
+        printf( "%s: %u sensor options after Start\n", n, static_cast<uint32_t>( options.size() ) );
+        for ( const RealSenseOptionInfo_t &o : options )
+        {
+            if ( false == o.bReadable )
+            {
+                printf( "%s: option %s.%s not readable\n", n, o.module.c_str(), o.option.c_str() );
+                continue;
+            }
+            const std::string text =
+                    o.valueDescription.empty() ? std::string() : " (" + o.valueDescription + ")";
+            printf( "%s: option %s.%s = %g%s, range [%g, %g] step %g default %g%s\n", n,
+                    o.module.c_str(), o.option.c_str(), static_cast<double>( o.value ),
+                    text.c_str(), static_cast<double>( o.min ), static_cast<double>( o.max ),
+                    static_cast<double>( o.step ), static_cast<double>( o.def ),
+                    o.bReadOnly ? ", read only" : "" );
+        }
+    }
+    fflush( stdout );
+}
+
 QCStatus_e SampleRealSense::Start()
 {
     m_imuCount = 0;
-    for ( StreamCtx &ctx : m_streams )
     {
-        ctx.rate.Reset();
+        std::lock_guard<std::mutex> lock( m_rateLock );
+        for ( StreamCtx &ctx : m_streams )
+        {
+            ctx.rate.Reset();
+            ctx.lastSampleNs = 0;
+        }
+        m_lastRatePrint = std::chrono::steady_clock::now();
     }
-    m_lastRatePrint = std::chrono::steady_clock::now();
     QCStatus_e ret = m_node->Start();
+    if ( ( QC_STATUS_OK == ret ) && m_bHz )
+    {
+        {
+            // The first period starts now: Start() itself can take about a second.
+            std::lock_guard<std::mutex> lock( m_rateLock );
+            for ( StreamCtx &ctx : m_streams )
+            {
+                ctx.rate.periodSamples = 0;
+            }
+            m_lastRatePrint = std::chrono::steady_clock::now();
+            m_bRateRunning = true;
+        }
+        m_rateThread = std::thread( &SampleRealSense::RateMain, this );
+    }
 
     if ( QC_STATUS_OK != ret )
     {
         QC_ERROR( "failed to start the RealSense node: %d", ret );
+    }
+    else if ( m_bInfo )
+    {
+        // The options as the camera runs with them, as realsense2_camera `ros2 param dump`.
+        PrintOptions();
     }
 
     return ret;
@@ -924,14 +1083,22 @@ void SampleRealSense::OnEvent( const QCNodeEventInfo_t &eventInfo )
     if ( nullptr != pInfo )
     {
         LogFrame( *pInfo );
+        if ( ( pInfo->stream > QC_REALSENSE_STREAM_NONE ) &&
+             ( pInfo->stream < QC_REALSENSE_STREAM_COUNT ) )
+        {
+            m_streams[pInfo->stream].lastSampleNs =
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch() )
+                            .count();
+        }
     }
     if ( nullptr != pImage )
     {
-        OnImage( *pImage );
+        OnImage( *pImage, pInfo );
     }
     else if ( nullptr != pCloud )
     {
-        OnCloud( *pCloud );
+        OnCloud( *pCloud, pInfo );
     }
     else if ( ( nullptr != pImu ) && ( nullptr != pInfo ) )
     {
@@ -962,7 +1129,8 @@ void SampleRealSense::LogFrame( const RealSenseFrameInfo_t &info )
     }
 }
 
-void SampleRealSense::OnImage( const RealSenseImageDescriptor_t &image )
+void SampleRealSense::OnImage( const RealSenseImageDescriptor_t &image,
+                               const RealSenseFrameInfo_t *pInfo )
 {
     StreamCtx &ctx = m_streams[image.stream];
 
@@ -972,7 +1140,7 @@ void SampleRealSense::OnImage( const RealSenseImageDescriptor_t &image )
     }
     if ( m_bEcho )
     {
-        EchoImage( image );
+        EchoImage( image, pInfo );
     }
 
     if ( ctx.bPub || ctx.bFramesPub )
@@ -1003,7 +1171,8 @@ void SampleRealSense::OnImage( const RealSenseImageDescriptor_t &image )
     }
 }
 
-void SampleRealSense::OnCloud( const PointCloudDescriptor_t &cloud )
+void SampleRealSense::OnCloud( const PointCloudDescriptor_t &cloud,
+                               const RealSenseFrameInfo_t *pInfo )
 {
     StreamCtx &ctx = m_streams[QC_REALSENSE_STREAM_POINTCLOUD];
 
@@ -1013,7 +1182,7 @@ void SampleRealSense::OnCloud( const PointCloudDescriptor_t &cloud )
     }
     if ( m_bEcho )
     {
-        EchoCloud( cloud );
+        EchoCloud( cloud, pInfo );
     }
 
     if ( ctx.bPub )
@@ -1180,7 +1349,8 @@ void SampleRealSense::EchoTf( const QRB::Memory::TFMessageDescriptor_t &tf,
     fflush( stdout );
 }
 
-void SampleRealSense::EchoImage( const RealSenseImageDescriptor_t &image )
+void SampleRealSense::EchoImage( const RealSenseImageDescriptor_t &image,
+                                 const RealSenseFrameInfo_t *pInfo )
 {
     /* Print the center pixel as a quick sanity check of the image content. */
     const uint32_t bpp = RealSenseEncodingBytesPerPixel( image.encoding.CStr() );
@@ -1206,13 +1376,14 @@ void SampleRealSense::EchoImage( const RealSenseImageDescriptor_t &image )
                          static_cast<uint32_t>( pCenter[2] ) );
     }
     printf( "%s: %s stamp %" PRIu64 ".%09" PRIu64 " frame %" PRIu64 " %s %ux%u %s step %u, "
-            "center %s\n",
+            "center %s%s\n",
             m_name.c_str(), RealSenseStreamName( image.stream ), image.timestampNs / nsPerSec,
             image.timestampNs % nsPerSec, image.frameNumber, image.frameId.CStr(), image.width,
-            image.height, image.encoding.CStr(), image.step, value );
+            image.height, image.encoding.CStr(), image.step, value, MetadataText( pInfo ).c_str() );
 }
 
-void SampleRealSense::EchoCloud( const PointCloudDescriptor_t &cloud )
+void SampleRealSense::EchoCloud( const PointCloudDescriptor_t &cloud,
+                                 const RealSenseFrameInfo_t *pInfo )
 {
     const uint64_t nsPerSec = 1000000000u;
     const uint32_t n = cloud.GetNumPoints();
@@ -1226,11 +1397,12 @@ void SampleRealSense::EchoCloud( const PointCloudDescriptor_t &cloud )
         (void) memcpy( xyz, pPoint, sizeof( xyz ) );
     }
     printf( "%s: pointcloud stamp %" PRIu64 ".%09" PRIu64 " %s %ux%u points %u step %u%s, middle "
-            "point (%.3f, %.3f, %.3f)\n",
+            "point (%.3f, %.3f, %.3f)%s\n",
             m_name.c_str(), cloud.timestampNs / nsPerSec, cloud.timestampNs % nsPerSec,
             cloud.frameId.CStr(), cloud.width, cloud.height, n, cloud.pointStep,
             ( cloud.numFields > 3u ) ? " xyzrgb" : " xyz", static_cast<double>( xyz[0] ),
-            static_cast<double>( xyz[1] ), static_cast<double>( xyz[2] ) );
+            static_cast<double>( xyz[1] ), static_cast<double>( xyz[2] ),
+            MetadataText( pInfo ).c_str() );
 }
 
 void SampleRealSense::EchoImu( const ImuDescriptor_t &imu, QCRealSenseStream_e stream )
@@ -1252,6 +1424,7 @@ void SampleRealSense::RateStats::Reset()
     sumSq = 0.0;
     min = 0.0;
     max = 0.0;
+    periodSamples = 0;
 }
 
 void SampleRealSense::RateStats::Add( std::chrono::steady_clock::time_point now )
@@ -1267,6 +1440,7 @@ void SampleRealSense::RateStats::Add( std::chrono::steady_clock::time_point now 
     }
     last = now;
     bHaveLast = true;
+    periodSamples++;
 }
 
 void SampleRealSense::RateStats::Print( const std::string &sampleName ) const
@@ -1283,24 +1457,111 @@ void SampleRealSense::RateStats::Print( const std::string &sampleName ) const
     }
 }
 
+void SampleRealSense::RateStats::PrintLive( const std::string &sampleName,
+                                            std::chrono::steady_clock::time_point now,
+                                            double periodSec, double configuredSec )
+{
+    const double current =
+            ( periodSec > 0.0 ) ? static_cast<double>( periodSamples ) / periodSec : 0.0;
+    if ( false == bHaveLast )
+    {
+        printf( "%s: %-16s no sample yet\n", sampleName.c_str(), label.c_str() );
+    }
+    else if ( 0u == periodSamples )
+    {
+        // As `ros2 topic hz` "no new messages": the stream stopped.
+        printf( "%s: %-16s no new samples for %.1fs\tlast %gs: 0.000\n", sampleName.c_str(),
+                label.c_str(), std::chrono::duration<double>( now - last ).count(), configuredSec );
+    }
+    else if ( 0u == intervals )
+    {
+        printf( "%s: %-16s first sample\tlast %gs: %.3f\n", sampleName.c_str(), label.c_str(),
+                configuredSec, current );
+    }
+    else
+    {
+        const double mean = sum / static_cast<double>( intervals );
+        const double variance =
+                std::max( 0.0, sumSq / static_cast<double>( intervals ) - mean * mean );
+        printf( "%s: %-16s average rate: %.3f\tmin: %.3fs max: %.3fs std dev: %.5fs "
+                "window: %" PRIu64 "\tlast %gs: %.3f\n",
+                sampleName.c_str(), label.c_str(), ( mean > 0.0 ) ? 1.0 / mean : 0.0, min, max,
+                std::sqrt( variance ), intervals, configuredSec, current );
+    }
+    periodSamples = 0;
+}
+
 void SampleRealSense::OnRate( QCRealSenseStream_e stream )
 {
-    const auto now = std::chrono::steady_clock::now();
-    m_streams[stream].rate.Add( now );
-    if ( ( now - m_lastRatePrint ) >= std::chrono::seconds( 1 ) )
+    std::lock_guard<std::mutex> lock( m_rateLock );
+    m_streams[stream].rate.Add( std::chrono::steady_clock::now() );
+}
+
+void SampleRealSense::RateMain()
+{
+    const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>( m_hzPeriod ) );
+    std::unique_lock<std::mutex> lock( m_rateLock );
+    auto next = m_lastRatePrint + period;
+
+    while ( m_bRateRunning )
     {
+        if ( m_rateCv.wait_until( lock, next, [this]() { return false == m_bRateRunning; } ) )
+        {
+            break;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const double periodSec = std::chrono::duration<double>( now - m_lastRatePrint ).count();
+        for ( int s = QC_REALSENSE_STREAM_COLOR; s < QC_REALSENSE_STREAM_COUNT; s++ )
+        {
+            // tf_static comes once per Start: no rate to print.
+            if ( m_streams[s].bEnabled && ( QC_REALSENSE_STREAM_TF_STATIC != s ) )
+            {
+                m_streams[s].rate.PrintLive( m_name, now, periodSec, m_hzPeriod );
+            }
+        }
+        fflush( stdout );
         m_lastRatePrint = now;
-        PrintRates();
+        next += period;
+        if ( next < now )
+        {
+            next = now + period;
+        }
+    }
+}
+
+void SampleRealSense::StopRateThread()
+{
+    if ( m_rateThread.joinable() )
+    {
+        {
+            std::lock_guard<std::mutex> lock( m_rateLock );
+            m_bRateRunning = false;
+        }
+        m_rateCv.notify_all();
+        m_rateThread.join();
     }
 }
 
 void SampleRealSense::PrintRates()
 {
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lock( m_rateLock );
     for ( const StreamCtx &ctx : m_streams )
     {
         if ( ctx.bEnabled )
         {
             ctx.rate.Print( m_name );
+            // A stream that stopped before Stop: its average is that of the time it streamed.
+            const double idle =
+                    ctx.rate.bHaveLast
+                            ? std::chrono::duration<double>( now - ctx.rate.last ).count()
+                            : 0.0;
+            if ( ( ctx.rate.intervals > 0u ) && ( idle > 1.5 ) )
+            {
+                printf( "%s: %-16s last sample %.1fs before Stop\n", m_name.c_str(),
+                        ctx.rate.label.c_str(), idle );
+            }
         }
     }
     fflush( stdout );
@@ -1308,6 +1569,11 @@ void SampleRealSense::PrintRates()
 
 QCStatus_e SampleRealSense::Stop()
 {
+    const int64_t stopNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                   std::chrono::steady_clock::now().time_since_epoch() )
+                                   .count();
+    StopRateThread();
+
     QCStatus_e ret = m_node->Stop();
 
     // Drop the descriptors still queued for the subscribers, giving their buffers back.
@@ -1341,13 +1607,33 @@ QCStatus_e SampleRealSense::Stop()
             {
                 if ( m_streams[s].bEnabled )
                 {
+                    // fps is the rate of the last 1 s window of the node: say when that was, so
+                    // that a stream that stopped (camera unplugged, ...) is not read as running.
+                    const int64_t lastNs = m_streams[s].lastSampleNs.load();
+                    const double idle =
+                            ( lastNs > 0 ) ? static_cast<double>( stopNs - lastNs ) / 1e9 : 0.0;
+                    char when[64];
+                    if ( 0 == lastNs )
+                    {
+                        (void) snprintf( when, sizeof( when ), "no sample" );
+                    }
+                    else if ( idle > 1.5 )
+                    {
+                        (void) snprintf( when, sizeof( when ),
+                                         "last 1s stream, ended %.1fs before Stop", idle );
+                    }
+                    else
+                    {
+                        (void) snprintf( when, sizeof( when ), "last 1s stream" );
+                    }
                     printf( "%s: %s %" PRIu64 " (dropped %" PRIu64 ", gaps %" PRIu64
-                            ", missed %" PRIu64 ", max consecutive missed %" PRIu64 ", fps %.2f)\n",
+                            ", missed %" PRIu64 ", max consecutive missed %" PRIu64
+                            ", fps %.2f (%s))\n",
                             m_name.c_str(),
                             RealSenseStreamName( static_cast<QCRealSenseStream_e>( s ) ),
                             monitor.frameCount[s], monitor.dropCount[s], monitor.gapCount[s],
                             monitor.missedFrames[s], monitor.maxConsecutiveMissed[s],
-                            monitor.measuredFps[s] );
+                            monitor.measuredFps[s], when );
                 }
             }
             printf( "%s: connected %s, sync mode %d, timeouts %" PRIu64 ", errors %" PRIu64
@@ -1367,6 +1653,7 @@ QCStatus_e SampleRealSense::Stop()
 
 QCStatus_e SampleRealSense::Deinit()
 {
+    StopRateThread();
     // A descriptor dropped from now on no longer gives its buffer back.
     {
         std::lock_guard<std::mutex> guard( m_releaser->lock );
