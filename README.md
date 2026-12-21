@@ -309,7 +309,8 @@ Without `-T` the sample runs until Ctrl+C.
 | `buffer_num` | `4` | DMA buffers per image stream and for the pointcloud, 1 to 16; logged at Init with the buffers allocated |
 | `timeout_ms` | `1000` | Time without any sample reported as a timeout |
 | `echo` | `true` (`false` with `hz`) | Print each image and pointcloud with the metadata of its frame, and one IMU sample out of 100 |
-| `hz` | `false` | Print the rate of each stream once a second, like `ros2 topic hz` |
+| `hz` | `false` | Print the rate of each stream every `hz_period` seconds, like `ros2 topic hz` |
+| `hz_period` | `1` | Seconds between two rate prints with `hz`, 0.1 to 3600; the `last <n>s` rate is over this period |
 | `<stream>_topic` | none | DataBroker topic of the descriptors (`std::shared_ptr<QCBufferDescriptorBase_t>`): `color`, `depth`, `aligned_depth`, `infra1`, `infra2`, `pointcloud`, `imu`, `accel`, `gyro`, `tf_static`, `tf` (a `TFMessageDescriptor_t` in heap memory; the DataBroker keeps no message for a later subscriber, so `tf_static`, published once per Start, needs a subscriber that subscribed before) |
 | `<stream>_frames_topic` | none | DataBroker topic of `DataFrames_t` for the image samples (Recorder, ...): `color`, `depth`, `aligned_depth`, `infra1`, `infra2`; rgb8 / bgr8 color as a `QC::Memory::ImageDescriptor_t` RGB888 / BGR888, the others as a plain buffer |
 | `imu_file` | none | Write every IMU sample to this CSV file |
@@ -366,22 +367,47 @@ d405: option depth_module.asic_temperature = 27, range [-40, 125] step 0 default
 At Stop the sample prints the node diagnostics per stream, then the camera status; `dropped`, `gaps`, `timeouts` and `errors` stay 0 in a healthy run:
 
 ```
-rs0: color 300 (dropped 0, gaps 0, missed 0, max consecutive missed 0, fps 30.00)
-rs0: depth 300 (dropped 0, gaps 0, missed 0, max consecutive missed 0, fps 30.00)
+rs0: color 300 (dropped 0, gaps 0, missed 0, max consecutive missed 0, fps 30.00 (last 1s stream))
+rs0: depth 300 (dropped 0, gaps 0, missed 0, max consecutive missed 0, fps 30.00 (last 1s stream))
 rs0: connected yes, sync mode 0, timeouts 0, errors 0, disconnects 0, release errors 0
 ```
 
+`fps` is the rate the node measured over the last second of samples of the stream (`last 1s stream`), not over the whole run. For a stream that had stopped before Stop, e.g. a camera unplugged, it adds when that second ended, so that the value is not read as the rate at Stop: `fps 29.04 (last 1s stream, ended 15.2s before Stop)`.
+
 #### Check the rates
 
-`-k hz -v true` measures the arrival rate of each stream, as `ros2 topic hz` does, once a second and again at Stop:
+`-k hz -v true` measures the arrival rate of each stream, as `ros2 topic hz` does. A timer prints it every `hz_period` seconds (default 1, e.g. `-k hz_period -v 5`), whether samples arrive or not, and the sample prints it again at Stop:
 
 ```
-rs0: color 640x480    average rate: 30.002	min: 0.032s max: 0.035s std dev: 0.00045s window: 299
-rs0: depth 640x480    average rate: 30.001	min: 0.032s max: 0.035s std dev: 0.00047s window: 299
-rs0: imu 200Hz        average rate: 199.980	min: 0.004s max: 0.006s std dev: 0.00031s window: 1995
+rs0: color 640x480    average rate: 30.002	min: 0.032s max: 0.035s std dev: 0.00045s window: 299	last 1s: 30.000
+rs0: depth 640x480    average rate: 30.001	min: 0.032s max: 0.035s std dev: 0.00047s window: 299	last 1s: 30.000
+rs0: imu 200Hz        average rate: 199.980	min: 0.004s max: 0.006s std dev: 0.00031s window: 1995	last 1s: 200.000
 ```
 
-`min`, `max` and `std dev` are taken over the intervals between consecutive samples, and `window` is the number of intervals since Start. A `max` near twice the frame period means a frame was lost. With `linear_interpolation` the IMU samples arrive in batches, so their arrival intervals are not meaningful; check the IMU on its timestamps with `imu_file` instead.
+`min`, `max` and `std dev` are taken over the intervals between consecutive samples, `window` is the number of intervals since Start, and `average rate` is their average since Start. `last <n>s` is the rate of the last `hz_period` seconds, the samples received since the previous line. A stream without a sample in the last period, e.g. after the camera was unplugged, prints how long it has been without one, as `ros2 topic hz` prints "no new messages":
+
+```
+rs0: color 640x480    no new samples for 3.0s	last 1s: 0.000
+```
+
+For example, a D455 streaming color, unplugged 19 s after Start (`-T 25`):
+
+```
+d455: color 640x480    average rate: 29.988	min: 0.033s max: 0.034s std dev: 0.00005s window: 556	last 1s: 30.000
+d455: ... ERROR: camera 'd455' (serial 263022302563) disconnected
+d455: RealSense error event 9 (camera disconnected?)
+d455: color 640x480    average rate: 29.987	min: 0.033s max: 0.034s std dev: 0.00005s window: 575	last 1s: 19.000
+d455: color 640x480    no new samples for 1.4s	last 1s: 0.000
+d455: ... WARN: camera 'd455': no RealSense sample within 1000 ms
+d455: color 640x480    no new samples for 2.4s	last 1s: 0.000
+...
+d455: color 640x480    average rate: 29.987	min: 0.033s max: 0.034s std dev: 0.00005s window: 575
+d455: color 640x480    last sample 5.4s before Stop
+d455: color 576 (dropped 0, gaps 0, missed 0, max consecutive missed 0, fps 29.99 (last 1s stream, ended 5.4s before Stop))
+d455: connected no, sync mode 0, timeouts 4, errors 1, disconnects 1, release errors 0
+```
+
+and at Stop its average, which is that of the time it streamed, is followed by `rs0: color 640x480    last sample 15.2s before Stop`. A stream enabled but without any sample yet prints `no sample yet`. A `max` near twice the frame period means a frame was lost. With `linear_interpolation` the IMU samples arrive in batches, so their arrival intervals are not meaningful; check the IMU on its timestamps with `imu_file` instead.
 
 To filter the output down to the sample lines:
 

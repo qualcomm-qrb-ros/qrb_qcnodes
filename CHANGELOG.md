@@ -122,6 +122,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   With the default `publishTf` true, a host gets one `TF_STATIC` event per Start.
 
 ### Fixed
+- RealSense sample, `hz`: the rates were printed only when a sample arrived, so nothing was
+  printed once a stream stopped (e.g. the camera unplugged), and the Stop line `fps` of the
+  node, the rate of its last 1 s window, read as the rate at Stop. A timer now prints the rates
+  every `hz_period` seconds (new attribute, default 1), with the rate of that period
+  (`last <n>s`), or `no new samples for <n>s`
+  (as `ros2 topic hz` "no new messages"); at Stop the `fps` is marked `(last 1s stream)`, with
+  `ended <n>s before Stop` and `last sample <n>s before Stop` for a stream that had stopped.
 - RealSense QCNode: on a D455 streaming color and depth, the depth frame number went back to 0
   once, about 0.5 s after `Start()` (seen in `frame_log` as the depth opened twice): the camera
   stops the depth for about 200 ms when the color starts while the depth streams, to synchronize
