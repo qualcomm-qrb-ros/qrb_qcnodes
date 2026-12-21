@@ -382,6 +382,27 @@ ffmpeg -f rawvideo -pixel_format rgb24 -video_size 640x480 -i RS_COLOR_0_0.raw c
 ffmpeg -f rawvideo -pixel_format gray16le -video_size 640x480 -i RS_DEPTH_0_0.raw -vf normalize depth_0.png
 ```
 
+Record and check the pointcloud with the MsgRecorder sample (`tests/sample/SampleMsgRecorder.cpp`), not with the Recorder. `pointcloud_topic` carries a `PointCloudDescriptor_t` (the descriptor type of `<stream>_topic`), and a DataBroker topic is typed: the Recorder subscribes to `DataFrames_t`, so it sees another topic of the same name and records nothing, without an error. MsgRecorder:
+
+- `ply_every N` writes the valid points of one frame in N, with their color, to `/tmp/<name>_<topic>_<seq>.ply` (binary PLY, about 15 bytes per point, `ply_max` files per topic, default 10), to look at in CloudCompare, MeshLab, Open3D or PCL;
+- `mode dump` writes one row per frame to `/tmp/<name>_<topic>.csv`, and with `points_every N` every point of one frame in N, with `r,g,b` when the cloud has color, to `/tmp/<name>_<topic>_points.csv`;
+- at Stop, it logs one line per topic with the quality measured on every point of every frame: the valid points (finite and not at the origin; an ordered cloud, `ordered_pc`, keeps the pixels without depth as 0, 0, 0) in percent of all the points, their range (distance to the camera) min/avg/max in metres, and the colored points (rgb not black) in percent of the valid ones.
+
+```bash
+qcrun QCNodeSampleApp -d -T 10 \
+  -n d405 -t RealSense -k serial -v <SN> -k camera_name -v d405 \
+    -k color -v true -k depth -v true -k pointcloud -v true -k pointcloud_texture -v color \
+    -k pointcloud_topic -v /rs/pc \
+  -n rec -t MsgRecorder -k topic -v /rs/pc -k mode -v dump -k ply_every -v 30
+# rec /rs/pc: 280 point_cloud2, rate 29.69 Hz, ..., points min/avg/max 239445/242826/247659,
+#   valid 100.0%, range min/avg/max 0.060/3.798/9.207 m, colored 100.0%; ..., 10 ply
+ls -l /tmp/rec_rs_pc_*.ply
+```
+
+An unordered cloud (the default) holds the valid points only, so its valid ratio is 100% and the points per frame tell the coverage (out of width × height pixels of the depth image); with `ordered_pc true` the valid ratio is the coverage. A colored ratio well below 100% with `pointcloud_texture color` means points outside the color image (`allow_no_texture_points`). On a D405 at 640x480 the unordered cloud held about 243000 points per frame, and with `ordered_pc true` the valid ratio was 79.4% (colored 99.7%).
+
+A PLY file (about 3.6 MB for 240000 points) or a points CSV frame is written while the recorder holds the message, and so a buffer of the RealSense node: for a rate measurement, record without them, or raise `buffer_num`, as the node drops a frame when all its pointcloud buffers are held.
+
 Record the IMU samples to a CSV file (`index,frame_number,timestamp_ns,gyro_x,gyro_y,gyro_z,accel_x,accel_y,accel_z,stream`, the frame number of the gyro sample for `imu`) and compute the rate on their timestamps, skipping the first 100 samples while the timestamps settle:
 
 ```bash

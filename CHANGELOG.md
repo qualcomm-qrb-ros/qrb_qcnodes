@@ -87,6 +87,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   driver (`XSPUBLIC_ROOT`; the node is skipped when the repository is added as a whole without it).
   Its `Imu` sample (`qcrun QCNodeSampleApp -n imu0 -t Imu`) with rate measurement (`hz`), DataBroker
   topic and CSV recording, and the unit tests `gtest_NodeImu`, which run against a scripted sensor.
+- MsgRecorder sample, point clouds: `ply_every N` writes one PointCloud2 frame in N as a
+  binary PLY file, `/tmp/<name>_<topic>_<seq>.ply`, with its valid points and their color
+  (`ply_max` files per topic, default 10), for CloudCompare, MeshLab, Open3D or PCL. The
+  points CSV (`points_every`) has `r,g,b` columns for a cloud with an rgb field. The Stop
+  line of a PointCloud2 topic adds the quality measured on every point: valid points (finite,
+  not at the origin) in percent, their range min/avg/max in metres, and the colored points
+  in percent of the valid ones.
 
 ### Changed
 - RealSense QCNode: the camera is driven per sensor instead of through `rs2::pipeline`.
@@ -102,6 +109,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   With the default `publishTf` true, a host gets one `TF_STATIC` event per Start.
 
 ### Fixed
+- MsgRecorder sample: a PointCloud2 holds `width * height` points. An ordered cloud
+  (RealSense `ordered_pc`) was counted as `width` points and reported inconsistent, so
+  `Stop()` failed, and its points CSV held the first row only. A row may now be padded
+  (`row_step` larger than `width * point_step`), as sensor_msgs/PointCloud2 allows.
+- RealSense pointcloud recording: the Recorder records nothing from `pointcloud_topic`,
+  which carries a `PointCloudDescriptor_t` while the Recorder subscribes to `DataFrames_t`
+  (another DataBroker topic of the same name). README and the `RealSense` sample now say to
+  record and check the pointcloud with MsgRecorder; MsgRecorder can now write the point
+  cloud as PLY files and measure its quality (below, under Added).
 - RealSense QCNode: the depth stream stopped after about 16 frames when depth and infrared
   were streamed together (with or without color, `alignDepth` or `enableSync`; on a D405 at
   720p infrared stopped too). `Initialize()` opened and closed each sensor to check the

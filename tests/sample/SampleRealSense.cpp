@@ -71,7 +71,10 @@
  *                  aligned_depth, infra1, infra2, pointcloud, imu, accel, gyro, tf_static and tf,
  *                  default "". tf_static and tf carry a QRB::Memory::TFMessageDescriptor_t (heap
  *                  memory). The DataBroker keeps no message for a later subscriber: tf_static is
- *                  published once per Start, subscribe before, or take tf with tf_publish_rate
+ *                  published once per Start, subscribe before, or take tf with tf_publish_rate.
+ *                  The pointcloud (a QRB::Memory::PointCloudDescriptor_t) is on pointcloud_topic
+ *                  only: record and check it with the MsgRecorder sample (ply_every, points_every),
+ *                  not with the Recorder, which takes DataFrames_t and so sees another topic
  *   <stream>_frames_topic : DataBroker topic of DataFrames_t, for color, depth, aligned_depth,
  *                  infra1 and infra2: rgb8 / bgr8 color as a QC ImageDescriptor_t RGB888 /
  *                  BGR888 sharing the buffer, the others as a BufferDescriptor_t; frameId the
