@@ -28,8 +28,9 @@
  * Attributes (realsense2_camera parameter in brackets):
  *   serial       : the camera serial number, default "" (first camera found) [serial_no]
  *   camera_name  : the logical camera name and frame id prefix, default camera [camera_name]
- *   list_devices : print the connected cameras at Init, default false
- *   info         : print the camera, CameraInfo, extrinsics and TF at Init, default false
+ *   list_devices : print the connected cameras and their streams at Init, default false
+ *   info         : print the camera and its streams, CameraInfo, extrinsics (of the streams
+ *                  the camera has) and TF at Init, default false
  *   color        : enable the color stream, default true [enable_color]
  *   color_width, color_height, color_fps : default 640, 480, 30 [rgb_camera.color_profile]
  *   color_format : rgb8 (default), bgr8, rgba8, bgra8, yuv422_yuy2 [rgb_camera.color_format]
@@ -642,6 +643,25 @@ QCStatus_e SampleRealSense::AllocateClouds( uint32_t width, uint32_t height, boo
     return ret;
 }
 
+namespace
+{
+/** @brief The streams of a camera, e.g. "color, depth, infra1, ...", as RealSense names them. */
+std::string StreamList( const RealSenseDeviceInfo_t &dev )
+{
+    std::string list;
+    for ( QCRealSenseStream_e s : dev.streams )
+    {
+        list += ( list.empty() ? "" : ", " ) + std::string( RealSenseStreamName( s ) );
+    }
+    return list;
+}
+
+bool HasStream( const RealSenseDeviceInfo_t &dev, QCRealSenseStream_e stream )
+{
+    return dev.streams.end() != std::find( dev.streams.begin(), dev.streams.end(), stream );
+}
+}   // namespace
+
 void SampleRealSense::PrintDevices()
 {
     std::vector<RealSenseDeviceInfo_t> devices;
@@ -654,6 +674,7 @@ void SampleRealSense::PrintDevices()
             printf( "%s:   %s serial %s firmware %s usb %s port %s sync mode %d\n", m_name.c_str(),
                     d.name.c_str(), d.serial.c_str(), d.firmware.c_str(), d.usbType.c_str(),
                     d.physicalPort.c_str(), d.interCamSyncMode );
+            printf( "%s:     streams %s\n", m_name.c_str(), StreamList( d ).c_str() );
         }
     }
     else
@@ -682,6 +703,7 @@ void SampleRealSense::PrintInfo()
             dev.productId.c_str(), dev.usbType.c_str(), dev.physicalPort.c_str() );
     printf( "%s: modules %s, depth unit %f m, sync group %s mode %d\n", n, modules.c_str(),
             static_cast<double>( dev.depthScale ), dev.syncGroup.c_str(), dev.interCamSyncMode );
+    printf( "%s: streams %s\n", n, StreamList( dev ).c_str() );
 
     for ( int s = QC_REALSENSE_STREAM_COLOR; s < QC_REALSENSE_STREAM_COUNT; s++ )
     {
@@ -703,13 +725,15 @@ void SampleRealSense::PrintInfo()
         }
     }
 
-    // realsense2_camera extrinsics/depth_to_<stream>.
+    // realsense2_camera extrinsics/depth_to_<stream>, for the streams the camera has, enabled
+    // or not (e.g. no accel or gyro on a D405).
     for ( QCRealSenseStream_e to :
           { QC_REALSENSE_STREAM_COLOR, QC_REALSENSE_STREAM_INFRA1, QC_REALSENSE_STREAM_INFRA2,
             QC_REALSENSE_STREAM_ACCEL, QC_REALSENSE_STREAM_GYRO } )
     {
         RealSenseExtrinsics_t ex;
-        if ( QC_STATUS_OK == pRs->GetExtrinsics( QC_REALSENSE_STREAM_DEPTH, to, ex ) )
+        if ( HasStream( dev, QC_REALSENSE_STREAM_DEPTH ) && HasStream( dev, to ) &&
+             ( QC_STATUS_OK == pRs->GetExtrinsics( QC_REALSENSE_STREAM_DEPTH, to, ex ) ) )
         {
             printf( "%s: extrinsics depth_to_%s translation (%.5f, %.5f, %.5f) rotation "
                     "[%.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f]\n",

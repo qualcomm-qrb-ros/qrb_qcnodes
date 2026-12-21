@@ -29,14 +29,16 @@
  *
  * The static information, which realsense2_camera publishes on latched topics, is queried from
  * the node once it is initialized (cast the QCNodeIfs to RealSense):
- *   - GetDeviceInfo(): model, serial, firmware, USB type and port, hardware sync role;
+ *   - GetDeviceInfo(): model, serial, firmware, USB type and port, hardware sync role, the
+ *     streams the camera has (e.g. no IMU on a D405);
  *   - GetCameraInfo(): sensor_msgs/CameraInfo of a stream (K, D, R, P, distortion model);
  *   - GetExtrinsics(): realsense2_camera_msgs/Extrinsics between two streams;
  *   - GetImuInfo(): realsense2_camera_msgs/IMUInfo of the accel or gyro;
  *   - GetStaticTransforms(): the /tf_static transforms of realsense2_camera (camera_link, the
  *     <stream>_frame and <stream>_optical_frame of each enabled stream), as
  *     QRB::Memory::TransformStamped_t or into a QRB::Memory::TFMessageDescriptor_t;
- *   - EnumerateDevices(): the connected cameras, without creating a node.
+ *   - EnumerateDevices(): the connected cameras with their streams, without creating a node,
+ *     e.g. to enable the IMU only on a camera that has one.
  *
  * Image buffers (QCNodeInit_t::buffers):
  *   For each enabled image stream, 1 to QC_REALSENSE_MAX_BUFFERS RealSenseImageDescriptor_t with
@@ -435,6 +437,14 @@ typedef struct RealSenseDeviceInfo
     std::string syncGroup;     /**< (node only) */
     float depthScale = 0.0f;   /**< Metres per depth unit, 0 without depth */
     std::vector<std::string> sensors; /**< realsense2_camera module names, e.g. depth_module */
+    /**
+     * The streams the camera has, in stream order, whether enabled or not: a physical stream
+     * when one of its sensors gives a profile of it, ALIGNED_DEPTH_TO_COLOR with DEPTH and COLOR,
+     * POINTCLOUD with DEPTH, IMU with ACCEL and GYRO; TF_STATIC and TF, made by the node, are not
+     * listed. A D405 has no ACCEL, GYRO or IMU. GetExtrinsics() of a stream not listed fails
+     * with QC_STATUS_UNSUPPORTED: query the listed streams only.
+     */
+    std::vector<QCRealSenseStream_e> streams;
 } RealSenseDeviceInfo_t;
 
 /** @brief The clock of the delivered timestamps. */
@@ -637,7 +647,9 @@ public:
 
     /**
      * @brief The extrinsics from stream @p from to stream @p to (READY or RUNNING), e.g. DEPTH to
-     * COLOR as realsense2_camera extrinsics/depth_to_color. The streams need not be enabled.
+     * COLOR as realsense2_camera extrinsics/depth_to_color. The streams need not be enabled, but
+     * the camera must have them (RealSenseDeviceInfo_t::streams): QC_STATUS_UNSUPPORTED for a
+     * stream it lacks, e.g. GYRO on a D405, QC_STATUS_BAD_ARGUMENTS for an invalid stream.
      */
     QCStatus_e GetExtrinsics( QCRealSenseStream_e from, QCRealSenseStream_e to,
                               RealSenseExtrinsics_t &extrinsics );
