@@ -87,6 +87,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   driver (`XSPUBLIC_ROOT`; the node is skipped when the repository is added as a whole without it).
   Its `Imu` sample (`qcrun QCNodeSampleApp -n imu0 -t Imu`) with rate measurement (`hz`), DataBroker
   topic and CSV recording, and the unit tests `gtest_NodeImu`, which run against a scripted sensor.
+- MsgRecorder sample, point clouds: `ply_every N` writes one PointCloud2 frame in N as a
+  binary PLY file, `/tmp/<name>_<topic>_<seq>.ply`, with its valid points and their color
+  (`ply_max` files per topic, default 10), for CloudCompare, MeshLab, Open3D or PCL. The
+  points CSV (`points_every`) has `r,g,b` columns for a cloud with an rgb field. The Stop
+  line of a PointCloud2 topic adds the quality measured on every point: valid points (finite,
+  not at the origin) in percent, their range min/avg/max in metres, and the colored points
+  in percent of the valid ones.
+- RealSense QCNode: the camera control metadata of each frame in `RealSenseFrameInfo_t::metadata`
+  (`RealSenseFrameMetadata_t`, as the realsense2_camera `<stream>/metadata` topic): actual
+  exposure, gain level, auto exposure, white balance, laser power, emitter mode, actual fps and
+  the other `QCRealSenseMetadata_e` values the camera reports, each with a valid flag.
+  `GetSensorOptions()` lists every option of every sensor with its current value read from the
+  camera, range, default and value description. With `logLevel` INFO the configured
+  `sensorOptions` are logged again after `Start()` as the camera runs with them, with a warning
+  if the camera kept another value.
+- RealSense sample: `echo` prints the metadata of each image and pointcloud frame
+  (`actual_exposure=8500 gain_level=16 ...`); `info` prints every sensor option with its current
+  value after Start; Init logs the buffers allocated for `buffer_num`.
 
 ### Changed
 - RealSense QCNode: the camera is driven per sensor instead of through `rs2::pipeline`.
@@ -97,11 +115,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RealSenseMonitor_t` holds per-stream arrays; `uniteImuMethod` accepts `none`;
   hardware-clock timestamps are mapped to the host time instead of replaced by the
   arrival time.
+- RealSense QCNode: `RealSenseFrameInfo_t` has the frame metadata, which changes its size:
+  rebuild the users of `RealSense.hpp`.
 - RealSense QCNode: `QC_REALSENSE_STREAM_COUNT` is 12 (was 10) with the two TF streams,
   which changes the size of `RealSenseMonitor_t`: rebuild the users of `RealSense.hpp`.
   With the default `publishTf` true, a host gets one `TF_STATIC` event per Start.
 
 ### Fixed
+- RealSense sample, `hz`: the rates were printed only when a sample arrived, so nothing was
+  printed once a stream stopped (e.g. the camera unplugged), and the Stop line `fps` of the
+  node, the rate of its last 1 s window, read as the rate at Stop. A timer now prints the rates
+  every `hz_period` seconds (new attribute, default 1), with the rate of that period
+  (`last <n>s`), or `no new samples for <n>s`
+  (as `ros2 topic hz` "no new messages"); at Stop the `fps` is marked `(last 1s stream)`, with
+  `ended <n>s before Stop` and `last sample <n>s before Stop` for a stream that had stopped.
+- RealSense QCNode: on a D455 streaming color and depth, the depth frame number went back to 0
+  once, about 0.5 s after `Start()` (seen in `frame_log` as the depth opened twice): the camera
+  stops the depth for about 200 ms when the color starts while the depth streams, to synchronize
+  them. `Start()` now starts the depth sensor once the first color frame has arrived (at most
+  1 s), so the depth frame numbers are continuous from 0 and the first depth frames are
+  synchronized with the color. `Start()` takes about 0.4 s longer.
+- RealSense: the `sensorOptions` (`sensor_options`) and `buffer_num` in use could not be checked:
+  the node logged an option only when it set it, before the sensors were opened, and nothing
+  showed the values the camera runs with, or the buffers allocated (above, under Added).
+- MsgRecorder sample: a PointCloud2 holds `width * height` points. An ordered cloud
+  (RealSense `ordered_pc`) was counted as `width` points and reported inconsistent, so
+  `Stop()` failed, and its points CSV held the first row only. A row may now be padded
+  (`row_step` larger than `width * point_step`), as sensor_msgs/PointCloud2 allows.
+- RealSense pointcloud recording: the Recorder records nothing from `pointcloud_topic`,
+  which carries a `PointCloudDescriptor_t` while the Recorder subscribes to `DataFrames_t`
+  (another DataBroker topic of the same name). README and the `RealSense` sample now say to
+  record and check the pointcloud with MsgRecorder; MsgRecorder can now write the point
+  cloud as PLY files and measure its quality (below, under Added).
 - RealSense QCNode: the depth stream stopped after about 16 frames when depth and infrared
   were streamed together (with or without color, `alignDepth` or `enableSync`; on a D405 at
   720p infrared stopped too). `Initialize()` opened and closed each sensor to check the

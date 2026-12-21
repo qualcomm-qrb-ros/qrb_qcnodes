@@ -25,7 +25,9 @@
  * Index 1 of every event is a RealSenseFrameInfo_t: the stream, the camera identity (serial
  * number and logical camera name), the librealsense frame number, the original sensor timestamp
  * with its timestamp domain, the metadata sensor timestamp, the host receive time, the depth
- * scale and, for the image and point cloud streams, the CameraInfo of the stream.
+ * scale and, for the image and point cloud streams, the CameraInfo of the stream and the camera
+ * control metadata of the frame (actual exposure, gain, auto exposure, white balance, laser
+ * power, ...: RealSenseFrameMetadata_t, as the realsense2_camera <stream>/metadata topic).
  *
  * The static information, which realsense2_camera publishes on latched topics, is queried from
  * the node once it is initialized (cast the QCNodeIfs to RealSense):
@@ -34,6 +36,8 @@
  *   - GetCameraInfo(): sensor_msgs/CameraInfo of a stream (K, D, R, P, distortion model);
  *   - GetExtrinsics(): realsense2_camera_msgs/Extrinsics between two streams;
  *   - GetImuInfo(): realsense2_camera_msgs/IMUInfo of the accel or gyro;
+ *   - GetSensorOptions(): the options of the sensors with their current value, read from the
+ *     camera (e.g. after Start(), to check the sensorOptions in use);
  *   - GetStaticTransforms(): the /tf_static transforms of realsense2_camera (camera_link, the
  *     <stream>_frame and <stream>_optical_frame of each enabled stream), as
  *     QRB::Memory::TransformStamped_t or into a QRB::Memory::TFMessageDescriptor_t;
@@ -255,6 +259,92 @@ typedef enum
 } QCRealSenseTimestampDomain_e;
 
 /**
+ * @brief The camera control metadata of a frame (rs2_frame_metadata_value), the values the
+ * camera actually used for the frame, as in the realsense2_camera <stream>/metadata topic.
+ */
+typedef enum
+{
+    QC_REALSENSE_METADATA_ACTUAL_EXPOSURE = 0, /**< usec, set by the firmware with auto exposure */
+    QC_REALSENSE_METADATA_GAIN_LEVEL,          /**< relative gain */
+    QC_REALSENSE_METADATA_AUTO_EXPOSURE,       /**< 0 auto exposure off */
+    QC_REALSENSE_METADATA_EXPOSURE_PRIORITY,   /**< 0 constant frame rate */
+    QC_REALSENSE_METADATA_WHITE_BALANCE,       /**< Kelvin */
+    QC_REALSENSE_METADATA_AUTO_WHITE_BALANCE_TEMPERATURE, /**< 0 auto white balance off */
+    QC_REALSENSE_METADATA_MANUAL_WHITE_BALANCE,           /**< Kelvin */
+    QC_REALSENSE_METADATA_BRIGHTNESS,
+    QC_REALSENSE_METADATA_CONTRAST,
+    QC_REALSENSE_METADATA_SATURATION,
+    QC_REALSENSE_METADATA_SHARPNESS,
+    QC_REALSENSE_METADATA_HUE,
+    QC_REALSENSE_METADATA_GAMMA,
+    QC_REALSENSE_METADATA_BACKLIGHT_COMPENSATION,
+    QC_REALSENSE_METADATA_LOW_LIGHT_COMPENSATION,
+    QC_REALSENSE_METADATA_POWER_LINE_FREQUENCY,
+    QC_REALSENSE_METADATA_FRAME_LASER_POWER,  /**< 0 to 360 */
+    QC_REALSENSE_METADATA_FRAME_EMITTER_MODE, /**< 0 off, 1 laser, 2 auto laser, 3 LED */
+    QC_REALSENSE_METADATA_FRAME_LED_POWER,
+    QC_REALSENSE_METADATA_ACTUAL_FPS,  /**< fps times 1000 */
+    QC_REALSENSE_METADATA_TEMPERATURE, /**< Celsius */
+    QC_REALSENSE_METADATA_COUNT
+} QCRealSenseMetadata_e;
+
+/**
+ * @brief The realsense2_camera name of a metadata value (actual_exposure, gain_level, ...), as
+ * the keys of its <stream>/metadata topic; "" for an invalid one.
+ */
+inline const char *RealSenseMetadataName( QCRealSenseMetadata_e md )
+{
+    static const char *kNames[QC_REALSENSE_METADATA_COUNT] = { "actual_exposure",
+                                                               "gain_level",
+                                                               "auto_exposure",
+                                                               "exposure_priority",
+                                                               "white_balance",
+                                                               "auto_white_balance_temperature",
+                                                               "manual_white_balance",
+                                                               "brightness",
+                                                               "contrast",
+                                                               "saturation",
+                                                               "sharpness",
+                                                               "hue",
+                                                               "gamma",
+                                                               "backlight_compensation",
+                                                               "low_light_compensation",
+                                                               "power_line_frequency",
+                                                               "frame_laser_power",
+                                                               "frame_emitter_mode",
+                                                               "frame_led_power",
+                                                               "actual_fps",
+                                                               "temperature" };
+    return ( ( md >= 0 ) && ( md < QC_REALSENSE_METADATA_COUNT ) ) ? kNames[md] : "";
+}
+
+/**
+ * @brief The camera control metadata of one frame. Only the values the camera reports for the
+ * frame are set: a value is valid if bValid[] is true. A camera reports them only if the host
+ * supports the UVC metadata (Linux: the metadata node of the uvcvideo driver).
+ */
+typedef struct RealSenseFrameMetadata
+{
+    bool bValid[QC_REALSENSE_METADATA_COUNT] = {};
+    int64_t value[QC_REALSENSE_METADATA_COUNT] = {};
+} RealSenseFrameMetadata_t;
+
+/** @brief The current value and the range of a sensor option, from GetSensorOptions(). */
+typedef struct RealSenseOptionInfo
+{
+    std::string module;     /**< depth_module, rgb_camera, motion_module, ... */
+    std::string option;     /**< realsense2_camera name, e.g. exposure, gain, visual_preset */
+    bool bReadable = false; /**< False if the camera did not answer: value is not set */
+    float value = 0.0f;     /**< The current value, read from the camera */
+    float min = 0.0f;
+    float max = 0.0f;
+    float step = 0.0f;
+    float def = 0.0f; /**< The default value */
+    bool bReadOnly = false;
+    std::string valueDescription; /**< e.g. "High Accuracy" for a visual_preset, else "" */
+} RealSenseOptionInfo_t;
+
+/**
  * @brief A RealSense image: one single-plane image in the DMA buffer, mirroring sensor_msgs/Image.
  *
  * Inherited members of QC::Memory::BufferDescriptor_t: pBuf, size, offset (of the first row),
@@ -399,6 +489,11 @@ public:
     uint64_t hostReceiveNs = 0;             /**< Host time of arrival, in the configured clock */
     float depthScale = 0.0f; /**< Metres per depth unit (depth, aligned depth, pointcloud) */
     RealSenseCameraInfo_t cameraInfo; /**< Image and pointcloud streams, the CameraInfo */
+    /**
+     * The image streams: the camera control metadata of the frame (exposure, gain, ...); the
+     * pointcloud and the aligned depth: that of their depth frame. None for IMU and TF.
+     */
+    RealSenseFrameMetadata_t metadata;
 } RealSenseFrameInfo_t;
 
 /**
@@ -626,7 +721,13 @@ public:
     QCNodeConfigIfs &GetConfigurationIfs() override;
     QCNodeMonitoringIfs &GetMonitoringIfs() override;
 
-    /** @brief Starts the sensors, samples are then delivered through the callback. */
+    /**
+     * @brief Starts the sensors, samples are then delivered through the callback. On a camera with
+     * a separate RGB sensor (D455) streaming color and depth, the depth sensor starts once the
+     * first color frame has arrived, at most 1 s after the RGB sensor (about 0.4 s): otherwise the
+     * camera stops the depth for about 200 ms when the color starts and restarts its frame
+     * counter from 0. Start() returns once all the sensors are started.
+     */
     QCStatus_e Start() override;
 
     /**
@@ -662,6 +763,14 @@ public:
 
     /** @brief The IMU calibration of ACCEL or GYRO (READY or RUNNING). */
     QCStatus_e GetImuInfo( QCRealSenseStream_e stream, RealSenseImuInfo_t &info );
+
+    /**
+     * @brief The options of every sensor of the camera with their current value, read from the
+     * camera at the call (READY or RUNNING), as the realsense2_camera <module>.<option>
+     * parameters: e.g. after Start(), the exposure and gain in use, the options changed by a
+     * visual_preset. An option the camera does not answer is listed with bReadable false.
+     */
+    QCStatus_e GetSensorOptions( std::vector<RealSenseOptionInfo_t> &options );
 
     /** @brief The static transforms of the enabled streams, as realsense2_camera /tf_static. */
     QCStatus_e GetStaticTransforms( std::vector<QRB::Memory::TransformStamped_t> &transforms );

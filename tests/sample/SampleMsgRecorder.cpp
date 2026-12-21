@@ -34,6 +34,18 @@
  * the mean |acc| of an IMU, the timestamps that went back and the inconsistent frames. Stop()
  * fails when a frame was inconsistent.
  *
+ * The quality of a PointCloud2 (PointCloudDescriptor_t, e.g. the RealSense pointcloud) is measured
+ * on every point of every frame and added to its line: the valid points (finite and not at the
+ * origin: an ordered RealSense cloud keeps the pixels without depth as 0, 0, 0) in percent of all
+ * the points, their range (distance to the sensor) min / avg / max in metres, and with an rgb
+ * field the colored points (rgb not black) in percent of the valid ones:
+ *
+ *   rec /rs/pc: 280 point_cloud2, rate 29.69 Hz, ..., points min/avg/max 239445/242826/247659,
+ *   valid 100.0%, range min/avg/max 0.060/3.798/9.207 m, colored 100.0%; 0 ts went back, ...
+ *
+ * An ordered cloud (height > 1) holds width * height points, and its rows may be padded (row_step
+ * larger than width * point_step), as sensor_msgs/PointCloud2 allows.
+ *
  * The message is let go once it is formatted, so that it does not keep a buffer of the node that
  * published it, or hold_ms later to act as a slow subscriber: once the held messages take every
  * buffer of the node (buffer_count of the Lidar node), the node drops frames. Echo is limited by
@@ -47,8 +59,15 @@
  * actuator_state one per actuator; the seq column tells which message a row belongs to. A point
  * cloud row holds its header and first point; with points_every N, every point of one frame in N
  * is written too, to /tmp/<name>_<topic>_points.csv (0, the default, writes none: a MID-360 gives
- * about 200000 points per second). A value that is not given (NaN, the steering angle and wheel
- * speed of actuators 4 to 7) is empty. A descriptor this sample does not know is not dumped.
+ * about 200000 points per second), with r, g, b columns for a PointCloud2 with an rgb field. A
+ * value that is not given (NaN, the steering angle and wheel speed of actuators 4 to 7) is empty.
+ * A descriptor this sample does not know is not dumped.
+ *
+ * To look at a point cloud, ply_every N writes the valid points of one PointCloud2 frame in N, with
+ * their color when the cloud has an rgb field, to /tmp/<name>_<topic>_<seq>.ply (binary PLY, about
+ * 15 bytes per point), up to ply_max files per topic. CloudCompare, MeshLab, Open3D and PCL open
+ * it. It works in any mode. A PLY file or a points CSV frame is written while the message, and
+ * so a buffer of the publishing node, is held: it can make the node drop a frame.
  *
  * Attributes:
  *   topic        : (required) the topics to record, comma separated, e.g.
@@ -58,6 +77,8 @@
  *   rate         : (optional) echo at most that many messages per second and topic, 0 for all,
  *                  default 1. It does not limit dump, which writes every message.
  *   points_every : (optional) with dump, write every point of one frame in N, default 0 (none)
+ *   ply_every    : (optional) write one PointCloud2 frame in N as a PLY file, default 0 (none)
+ *   ply_max      : (optional) at most that many PLY files per topic, default 10
  *   hold_ms      : (optional) keep each message that long before letting it go, default 0
  *   queue_depth  : (optional) messages queued per topic, default 8
  */
@@ -239,31 +260,206 @@ CustomPoint_t CustomPointAt( const CustomMsgDescriptor_t &msg, uint32_t index )
     return point;
 }
 
-/** @brief The byte offset of the "x" field of a PointCloud2; x, y, z are consecutive float32. */
-uint32_t XOffset( const PointCloudDescriptor_t &cloud )
+/** @brief Where the points and the fields of a PointCloud2 are. */
+struct CloudLayout_t
 {
+    uint32_t count = 0U;     // width * height
+    uint32_t xOffset = 0U;   // x, y, z are consecutive float32
+    bool bRgb = false;       // an rgb (or rgba) field: b, g, r bytes, as PointCloud2 packs them
+    uint32_t rgbOffset = 0U;
+    bool bReadable = false;   // every point lies in the valid data
+};
+
+CloudLayout_t LayoutOf( const PointCloudDescriptor_t &cloud )
+{
+    CloudLayout_t layout;
+    bool bX = false;
     for ( uint32_t i = 0; i < cloud.numFields; i++ )
     {
-        if ( 0 == std::strcmp( "x", cloud.fields[i].name.CStr() ) )
+        const char *name = cloud.fields[i].name.CStr();
+        if ( 0 == std::strcmp( "x", name ) )
         {
-            return cloud.fields[i].offset;
+            layout.xOffset = cloud.fields[i].offset;
+            bX = true;
+        }
+        else if ( ( 0 == std::strcmp( "rgb", name ) ) || ( 0 == std::strcmp( "rgba", name ) ) )
+        {
+            layout.rgbOffset = cloud.fields[i].offset;
+            layout.bRgb = ( 3U <= cloud.pointStep ) && ( layout.rgbOffset <= cloud.pointStep - 3U );
         }
     }
-    return 0U;
+    if ( !bX )
+    {
+        layout.xOffset = 0U;   // as before: x at the start of the point
+    }
+    layout.count = cloud.width * cloud.height;
+    // A row may be padded (row_step > width * point_step); x, y, z must fit in the point.
+    const uint64_t rowBytes = static_cast<uint64_t>( cloud.width ) * cloud.pointStep;
+    layout.bReadable =
+            ( 0U < layout.count ) && ( nullptr != cloud.GetDataPtr() ) &&
+            ( static_cast<uint64_t>( layout.xOffset ) + 3U * sizeof( float ) <= cloud.pointStep ) &&
+            ( rowBytes <= cloud.rowStep ) &&
+            ( static_cast<uint64_t>( cloud.rowStep ) * cloud.height <= cloud.GetDataSize() );
+    return layout;
+}
+
+/** @brief The first byte of point @p index (row major) of a readable PointCloud2. */
+const uint8_t *CloudPointPtr( const PointCloudDescriptor_t &cloud, uint32_t index )
+{
+    const uint32_t row = index / cloud.width;
+    const uint32_t col = index % cloud.width;
+    return static_cast<const uint8_t *>( cloud.GetDataPtr() ) +
+           static_cast<size_t>( row ) * cloud.rowStep +
+           static_cast<size_t>( col ) * cloud.pointStep;
 }
 
 /** @brief x, y, z of point @p index of a PointCloud2, copied: the buffer may be unaligned. */
-void CloudPointAt( const PointCloudDescriptor_t &cloud, uint32_t xOffset, uint32_t index,
+void CloudPointAt( const PointCloudDescriptor_t &cloud, const CloudLayout_t &layout, uint32_t index,
                    float xyz[3] )
 {
     xyz[0] = xyz[1] = xyz[2] = 0.0f;
-    if ( index < cloud.width )
+    if ( layout.bReadable && ( index < layout.count ) )
     {
-        std::memcpy( xyz,
-                     static_cast<const uint8_t *>( cloud.GetDataPtr() ) +
-                             static_cast<size_t>( index ) * cloud.pointStep + xOffset,
-                     3U * sizeof( float ) );
+        std::memcpy( xyz, CloudPointPtr( cloud, index ) + layout.xOffset, 3U * sizeof( float ) );
     }
+}
+
+/** @brief r, g, b of point @p index of a PointCloud2 with an rgb field. */
+void CloudColorAt( const PointCloudDescriptor_t &cloud, const CloudLayout_t &layout, uint32_t index,
+                   uint8_t rgb[3] )
+{
+    rgb[0] = rgb[1] = rgb[2] = 0U;
+    if ( layout.bReadable && layout.bRgb && ( index < layout.count ) )
+    {
+        const uint8_t *pColor = CloudPointPtr( cloud, index ) + layout.rgbOffset;
+        rgb[0] = pColor[2];   // r
+        rgb[1] = pColor[1];   // g
+        rgb[2] = pColor[0];   // b
+    }
+}
+
+/** @brief A point a sensor measured: finite and not at the origin (no depth, no return). */
+bool IsValidPoint( const float xyz[3] )
+{
+    return std::isfinite( xyz[0] ) && std::isfinite( xyz[1] ) && std::isfinite( xyz[2] ) &&
+           ( ( 0.0f != xyz[0] ) || ( 0.0f != xyz[1] ) || ( 0.0f != xyz[2] ) );
+}
+
+/** @brief The quality of one PointCloud2 frame, over all its points. */
+struct CloudQuality_t
+{
+    bool bMeasured = false;   // the cloud was readable
+    bool bRgb = false;
+    uint32_t points = 0U;
+    uint32_t valid = 0U;
+    uint32_t colored = 0U;   // valid points whose rgb is not black
+    double rangeSum = 0.0;   // metres, over the valid points
+    float rangeMin = 0.0f;
+    float rangeMax = 0.0f;
+};
+
+CloudQuality_t QualityOf( const PointCloudDescriptor_t &cloud )
+{
+    CloudQuality_t q;
+    const CloudLayout_t layout = LayoutOf( cloud );
+    q.points = layout.count;
+    q.bRgb = layout.bRgb;
+    q.bMeasured = layout.bReadable;
+    if ( !layout.bReadable )
+    {
+        return q;
+    }
+    for ( uint32_t i = 0; i < layout.count; i++ )
+    {
+        float xyz[3];
+        CloudPointAt( cloud, layout, i, xyz );
+        if ( !IsValidPoint( xyz ) )
+        {
+            continue;
+        }
+        const float range = std::sqrt( xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2] );
+        q.rangeMin = ( 0U == q.valid ) ? range : std::min( q.rangeMin, range );
+        q.rangeMax = ( 0U == q.valid ) ? range : std::max( q.rangeMax, range );
+        q.rangeSum += range;
+        q.valid++;
+        if ( layout.bRgb )
+        {
+            uint8_t rgb[3];
+            CloudColorAt( cloud, layout, i, rgb );
+            if ( ( 0U != rgb[0] ) || ( 0U != rgb[1] ) || ( 0U != rgb[2] ) )
+            {
+                q.colored++;
+            }
+        }
+    }
+    return q;
+}
+
+/**
+ * @brief Write the valid points of a PointCloud2 as a binary PLY file (x, y, z float32, and red,
+ *        green, blue uint8 with an rgb field), for CloudCompare, MeshLab, Open3D or PCL.
+ * @return the number of points written, or -1 when the file cannot be written
+ */
+int64_t WritePly( const PointCloudDescriptor_t &cloud, const std::string &path )
+{
+    const CloudLayout_t layout = LayoutOf( cloud );
+    if ( !layout.bReadable )
+    {
+        return -1;
+    }
+
+    // One pass for the vertex count of the header, one to write.
+    uint32_t valid = 0U;
+    for ( uint32_t i = 0; i < layout.count; i++ )
+    {
+        float xyz[3];
+        CloudPointAt( cloud, layout, i, xyz );
+        valid += IsValidPoint( xyz ) ? 1U : 0U;
+    }
+
+    FILE *file = fopen( path.c_str(), "wb" );
+    if ( nullptr == file )
+    {
+        return -1;
+    }
+#if defined( __BYTE_ORDER__ ) && ( __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ )
+    const char *format = "binary_big_endian";
+#else
+    const char *format = "binary_little_endian";
+#endif
+    fprintf( file,
+             "ply\nformat %s 1.0\ncomment frame_id %s\ncomment timestamp_ns %llu\n"
+             "element vertex %u\nproperty float x\nproperty float y\nproperty float z\n",
+             format, cloud.frameId.CStr(), (unsigned long long) cloud.timestampNs, valid );
+    if ( layout.bRgb )
+    {
+        fputs( "property uchar red\nproperty uchar green\nproperty uchar blue\n", file );
+    }
+    fputs( "end_header\n", file );
+
+    const size_t vertexSize = 3U * sizeof( float ) + ( layout.bRgb ? 3U : 0U );
+    std::vector<uint8_t> data;
+    data.reserve( static_cast<size_t>( valid ) * vertexSize );
+    for ( uint32_t i = 0; i < layout.count; i++ )
+    {
+        float xyz[3];
+        CloudPointAt( cloud, layout, i, xyz );
+        if ( !IsValidPoint( xyz ) )
+        {
+            continue;
+        }
+        const uint8_t *pXyz = reinterpret_cast<const uint8_t *>( xyz );
+        data.insert( data.end(), pXyz, pXyz + 3U * sizeof( float ) );
+        if ( layout.bRgb )
+        {
+            uint8_t rgb[3];
+            CloudColorAt( cloud, layout, i, rgb );
+            data.insert( data.end(), rgb, rgb + 3U );
+        }
+    }
+    const bool bOk = ( data.empty() || ( 1U == fwrite( data.data(), data.size(), 1U, file ) ) );
+    const bool bClosed = ( 0 == fclose( file ) );
+    return ( bOk && bClosed ) ? static_cast<int64_t>( valid ) : -1;
 }
 
 }   // namespace
@@ -389,7 +585,7 @@ std::string FormatDescriptor( Memory::QCBufferDescriptorBase_t &desc, std::strin
     {
         kind = "point_cloud2";
         float first[3];
-        CloudPointAt( *p, XOffset( *p ), 0U, first );
+        CloudPointAt( *p, LayoutOf( *p ), 0U, first );
         Appendf( out, "timestamp_ns: %llu\n", (unsigned long long) p->timestampNs );
         Appendf( out, "frame_id: %s\n", p->frameId.CStr() );
         Appendf( out, "width: %u height: %u point_step: %u row_step: %u is_dense: %s\n", p->width,
@@ -627,7 +823,7 @@ bool FormatDescriptorCsv( Memory::QCBufferDescriptorBase_t &desc, uint64_t seq, 
         header = "seq,timestamp_ns,frame_id,width,height,point_step,row_step,is_dense,valid_size,"
                  "first_x,first_y,first_z\n";
         float first[3];
-        CloudPointAt( *p, XOffset( *p ), 0U, first );
+        CloudPointAt( *p, LayoutOf( *p ), 0U, first );
         Appendf( rows, "%llu,%llu,", n, (unsigned long long) p->timestampNs );
         AppendText( rows, p->frameId.CStr() );
         Appendf( rows, ",%u,%u,%u,%u,%d,%zu,%.4f,%.4f,%.4f\n", p->width, p->height, p->pointStep,
@@ -677,14 +873,23 @@ bool FormatPointsCsv( Memory::QCBufferDescriptorBase_t &desc, uint64_t seq, std:
     }
     else if ( auto *p = dynamic_cast<PointCloudDescriptor_t *>( &desc ) )
     {
-        header = "seq,index,x,y,z\n";
-        const uint32_t xOffset = XOffset( *p );
-        rows.reserve( static_cast<size_t>( p->width ) * 40U );
-        for ( uint32_t i = 0; i < p->width; i++ )
+        // Every point, also of an ordered cloud (width * height), with r, g, b if it has them.
+        const CloudLayout_t layout = LayoutOf( *p );
+        header = layout.bRgb ? "seq,index,x,y,z,r,g,b\n" : "seq,index,x,y,z\n";
+        const uint32_t count = layout.bReadable ? layout.count : 0U;
+        rows.reserve( static_cast<size_t>( count ) * ( layout.bRgb ? 52U : 40U ) );
+        for ( uint32_t i = 0; i < count; i++ )
         {
             float xyz[3];
-            CloudPointAt( *p, xOffset, i, xyz );
-            Appendf( rows, "%llu,%u,%.4f,%.4f,%.4f\n", n, i, xyz[0], xyz[1], xyz[2] );
+            CloudPointAt( *p, layout, i, xyz );
+            Appendf( rows, "%llu,%u,%.4f,%.4f,%.4f", n, i, xyz[0], xyz[1], xyz[2] );
+            if ( layout.bRgb )
+            {
+                uint8_t rgb[3];
+                CloudColorAt( *p, layout, i, rgb );
+                Appendf( rows, ",%u,%u,%u", rgb[0], rgb[1], rgb[2] );
+            }
+            rows += '\n';
         }
     }
     else
@@ -709,6 +914,7 @@ struct Facts_t
     bool bConsistent = true;   // the size of a point cloud matches its point count
     bool bImu = false;
     double accNorm = 0.0;
+    CloudQuality_t quality;   // of a consistent PointCloud2
 };
 
 Facts_t FactsOf( Memory::QCBufferDescriptorBase_t &desc )
@@ -759,8 +965,14 @@ Facts_t FactsOf( Memory::QCBufferDescriptorBase_t &desc )
     {
         stamp( "point_cloud2", p->timestampNs );
         f.bCloud = true;
-        f.points = p->width;
-        f.bConsistent = ( p->rowStep == p->width * p->pointStep ) && ( p->validSize == p->rowStep );
+        // width * height points; a row may be padded, as sensor_msgs/PointCloud2 allows.
+        f.points = p->width * p->height;
+        f.bConsistent = ( static_cast<uint64_t>( p->width ) * p->pointStep <= p->rowStep ) &&
+                        ( p->validSize == static_cast<size_t>( p->rowStep ) * p->height );
+        if ( f.bConsistent )
+        {
+            f.quality = QualityOf( *p );
+        }
     }
     else if ( auto *p = dynamic_cast<ImuDescriptor_t *>( &desc ) )
     {
@@ -834,6 +1046,20 @@ private:
         uint64_t imus = 0;
         double accNormSum = 0.0;
 
+        // The quality of the PointCloud2 frames, over all their points.
+        uint64_t measuredClouds = 0;
+        uint64_t measuredPoints = 0;
+        uint64_t validPoints = 0;
+        uint64_t rgbValidPoints = 0;   // valid points of the clouds with an rgb field
+        uint64_t coloredPoints = 0;
+        double rangeSum = 0.0;
+        float rangeMin = 0.0f;
+        float rangeMax = 0.0f;
+
+        uint32_t plyWritten = 0;   // PLY files, with ply_every
+        bool bPlyWarned = false;
+        bool bPlyFailed = false;   // a PLY file could not be written: do not try again
+
         std::chrono::steady_clock::time_point firstReceived;
         std::chrono::steady_clock::time_point lastReceived;
         std::chrono::steady_clock::time_point lastShown;
@@ -856,6 +1082,7 @@ private:
                  std::shared_ptr<void> message );
     void Dump( Topic_t &topic, Memory::QCBufferDescriptorBase_t &desc );
     void DumpPoints( Topic_t &topic, Memory::QCBufferDescriptorBase_t &desc );
+    void DumpPly( Topic_t &topic, Memory::QCBufferDescriptorBase_t &desc );
     FILE *Open( Topic_t &topic, const std::string &suffix, const std::string &header );
     void Report( const Topic_t &topic ) const;
     void ThreadMain();
@@ -870,6 +1097,8 @@ private:
     bool m_bDump = false;
     uint32_t m_rate = 1;
     uint32_t m_pointsEvery = 0;
+    uint32_t m_plyEvery = 0;
+    uint32_t m_plyMax = 10;
     uint32_t m_holdMs = 0;
 };
 
@@ -884,6 +1113,8 @@ QCStatus_e SampleMsgRecorder::Init( std::string name, SampleConfig_t &config )
         m_bDump = ( "dump" == mode ) || ( "both" == mode );
         m_rate = Get( config, "rate", (uint32_t) 1 );
         m_pointsEvery = Get( config, "points_every", (uint32_t) 0 );
+        m_plyEvery = Get( config, "ply_every", (uint32_t) 0 );
+        m_plyMax = Get( config, "ply_max", (uint32_t) 10 );
         m_holdMs = Get( config, "hold_ms", (uint32_t) 0 );
         if ( !m_bEcho && !m_bDump )
         {
@@ -933,6 +1164,11 @@ QCStatus_e SampleMsgRecorder::Init( std::string name, SampleConfig_t &config )
     if ( ( QC_STATUS_OK == ret ) && m_bDump )
     {
         QC_INFO( "dump to /tmp/%s_<topic>.csv", name.c_str() );
+    }
+    if ( ( QC_STATUS_OK == ret ) && ( 0U != m_plyEvery ) )
+    {
+        QC_INFO( "write one point cloud in %u, up to %u per topic, to /tmp/%s_<topic>_<seq>.ply",
+                 m_plyEvery, m_plyMax, name.c_str() );
     }
 
     return ret;
@@ -1011,6 +1247,25 @@ void SampleMsgRecorder::Check( Topic_t &topic, const Facts_t &facts )
         topic.imus++;
         topic.accNormSum += facts.accNorm;
     }
+    const CloudQuality_t &q = facts.quality;
+    if ( q.bMeasured )
+    {
+        if ( 0U < q.valid )
+        {
+            const bool bFirst = ( 0U == topic.validPoints );
+            topic.rangeMin = bFirst ? q.rangeMin : std::min( topic.rangeMin, q.rangeMin );
+            topic.rangeMax = bFirst ? q.rangeMax : std::max( topic.rangeMax, q.rangeMax );
+        }
+        topic.measuredClouds++;
+        topic.measuredPoints += q.points;
+        topic.validPoints += q.valid;
+        topic.rangeSum += q.rangeSum;
+        if ( q.bRgb )
+        {
+            topic.rgbValidPoints += q.valid;
+            topic.coloredPoints += q.colored;
+        }
+    }
 }
 
 void SampleMsgRecorder::Handle( Topic_t &topic, Memory::QCBufferDescriptorBase_t &desc,
@@ -1036,6 +1291,10 @@ void SampleMsgRecorder::Handle( Topic_t &topic, Memory::QCBufferDescriptorBase_t
         {
             DumpPoints( topic, desc );
         }
+    }
+    if ( facts.bCloud && ( 0U != m_plyEvery ) && ( 0U == ( topic.received - 1U ) % m_plyEvery ) )
+    {
+        DumpPly( topic, desc );
     }
 
     if ( m_bEcho && Due( topic, now ) )
@@ -1133,6 +1392,37 @@ void SampleMsgRecorder::DumpPoints( Topic_t &topic, Memory::QCBufferDescriptorBa
     fflush( topic.pointsFile );
 }
 
+/** Write one point cloud as /tmp/<name>_<topic>_<seq>.ply, up to ply_max per topic. */
+void SampleMsgRecorder::DumpPly( Topic_t &topic, Memory::QCBufferDescriptorBase_t &desc )
+{
+    auto *pCloud = dynamic_cast<PointCloudDescriptor_t *>( &desc );
+    if ( nullptr == pCloud )
+    {
+        if ( !topic.bPlyWarned )
+        {
+            topic.bPlyWarned = true;
+            QC_WARN( "%s: ply_every takes a PointCloud2 (PointCloudDescriptor_t), not %s",
+                     topic.name.c_str(), desc.name.CStr() );
+        }
+        return;
+    }
+    if ( topic.bPlyFailed || ( topic.plyWritten >= m_plyMax ) )
+    {
+        return;
+    }
+    const std::string path = "/tmp/" + m_name + "_" + TopicTag( topic.name ) + "_" +
+                             std::to_string( topic.received ) + ".ply";
+    const int64_t points = WritePly( *pCloud, path );
+    if ( points < 0 )
+    {
+        QC_ERROR( "%s: cannot write %s", topic.name.c_str(), path.c_str() );
+        topic.bPlyFailed = true;   // do not try again for every frame
+        return;
+    }
+    topic.plyWritten++;
+    QC_INFO( "%s: %lld points to %s", topic.name.c_str(), (long long) points, path.c_str() );
+}
+
 void SampleMsgRecorder::ThreadMain()
 {
     while ( false == m_stop )
@@ -1206,6 +1496,23 @@ void SampleMsgRecorder::Report( const Topic_t &topic ) const
                  static_cast<double>( topic.pointsSum ) / static_cast<double>( topic.clouds ),
                  topic.pointsMax );
     }
+    if ( 0U < topic.measuredPoints )
+    {
+        Appendf( line, ", valid %.1f%%",
+                 100.0 * static_cast<double>( topic.validPoints ) /
+                         static_cast<double>( topic.measuredPoints ) );
+        if ( 0U < topic.validPoints )
+        {
+            Appendf( line, ", range min/avg/max %.3f/%.3f/%.3f m", topic.rangeMin,
+                     topic.rangeSum / static_cast<double>( topic.validPoints ), topic.rangeMax );
+        }
+        if ( 0U < topic.rgbValidPoints )
+        {
+            Appendf( line, ", colored %.1f%%",
+                     100.0 * static_cast<double>( topic.coloredPoints ) /
+                             static_cast<double>( topic.rgbValidPoints ) );
+        }
+    }
     if ( 0U < topic.imus )
     {
         Appendf( line, ", mean |acc| %.4f", topic.accNormSum / static_cast<double>( topic.imus ) );
@@ -1215,6 +1522,10 @@ void SampleMsgRecorder::Report( const Topic_t &topic ) const
              (unsigned long long) topic.regressions, (unsigned long long) topic.inconsistent,
              (unsigned long long) topic.unknown, (unsigned long long) topic.shown,
              (unsigned long long) topic.dumped );
+    if ( 0U != m_plyEvery )
+    {
+        Appendf( line, ", %u ply", topic.plyWritten );
+    }
     QC_INFO( "%s", line.c_str() );
 }
 
