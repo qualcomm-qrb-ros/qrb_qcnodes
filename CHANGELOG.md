@@ -66,6 +66,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the rates (`hz`), prints the calibration and TF (`info`), publishes every stream, records
   the IMU and a per-sample frame log; `tests/tools/realsense_sync_report.py` reports frame
   delivery and inter-camera synchronization from the frame logs.
+- RealSense QCNode: TF published by the node, as realsense2_camera does. `publishTf`
+  (default true) delivers the static transforms once per Start as the new
+  `QC_REALSENSE_STREAM_TF_STATIC` (`/tf_static`); `tfPublishRate` (Hz, default 0, up to
+  1000) above 0 also delivers the same transforms stamped with the current time as
+  `QC_REALSENSE_STREAM_TF` (`/tf`) at that rate, from a node thread. The rate has no
+  effect without `publishTf`, as in realsense2_camera. Both carry a
+  `TFMessageDescriptor_t` in node heap memory. The `RealSense` sample takes
+  `publish_tf`, `tf_publish_rate`, `tf_static_topic` and `tf_topic`, and measures and
+  echoes the TF streams.
 - IMU QCNode (`source/Node/imu`, node type `QC_NODE_TYPE_CUSTOM_4`; CUSTOM_3 is the IPC adapter node of qrb_ros_adapter): the orientation, angular
   velocity and linear acceleration samples of an Xsens MTi inertial sensor through the Xsens Device
   API (XDA), delivered as qrb_contracts `ImuDescriptor_t` samples the way the xsens_mti_ros2_driver
@@ -88,5 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RealSenseMonitor_t` holds per-stream arrays; `uniteImuMethod` accepts `none`;
   hardware-clock timestamps are mapped to the host time instead of replaced by the
   arrival time.
+- RealSense QCNode: `QC_REALSENSE_STREAM_COUNT` is 12 (was 10) with the two TF streams,
+  which changes the size of `RealSenseMonitor_t`: rebuild the users of `RealSense.hpp`.
+  With the default `publishTf` true, a host gets one `TF_STATIC` event per Start.
 
 [Unreleased]: https://github.com/qualcomm-qrb-ros/qrb_qcnodes/commits/main
