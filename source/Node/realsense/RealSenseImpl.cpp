@@ -1045,7 +1045,7 @@ QCStatus_e RealSenseImpl::ApplySensorOptions()
         try
         {
             sensor.set_option( option, opt.value );
-            QC_INFO( "camera '%s': %s.%s = %g", m_config.cameraName.c_str(), opt.module.c_str(),
+            QC_INFO( "camera '%s': set %s.%s = %g", m_config.cameraName.c_str(), opt.module.c_str(),
                      opt.option.c_str(), static_cast<double>( sensor.get_option( option ) ) );
         }
         catch ( const std::exception &e )
@@ -1058,6 +1058,134 @@ QCStatus_e RealSenseImpl::ApplySensorOptions()
     }
 
     return status;
+}
+
+bool RealSenseImpl::ReadOption( size_t index, rs2_option option, RealSenseOptionInfo_t &info )
+{
+    const rs2::sensor &sensor = m_sensors[index];
+
+    info = RealSenseOptionInfo_t();
+    info.module = m_modules[index];
+    info.option = OptionName( option );
+    try
+    {
+        info.value = sensor.get_option( option );
+        info.bReadable = true;
+        const rs2::option_range range = sensor.get_option_range( option );
+        info.min = range.min;
+        info.max = range.max;
+        info.step = range.step;
+        info.def = range.def;
+        info.bReadOnly = sensor.is_option_read_only( option );
+    }
+    catch ( const std::exception &e )
+    {
+        QC_DEBUG( "camera '%s': cannot read %s.%s: %s", m_config.cameraName.c_str(),
+                  info.module.c_str(), info.option.c_str(), e.what() );
+    }
+    if ( info.bReadable )
+    {
+        try
+        {
+            const char *pText = sensor.get_option_value_description( option, info.value );
+            if ( nullptr != pText )
+            {
+                info.valueDescription = pText;
+            }
+        }
+        catch ( const std::exception & )
+        {
+            // Most options have no value description.
+        }
+    }
+    return info.bReadable;
+}
+
+QCStatus_e RealSenseImpl::GetSensorOptions( std::vector<RealSenseOptionInfo_t> &options )
+{
+    QCStatus_e status = QC_STATUS_OK;
+    const QCObjectState_e state = m_state;
+
+    options.clear();
+    if ( ( QC_OBJECT_STATE_READY != state ) && ( QC_OBJECT_STATE_RUNNING != state ) )
+    {
+        status = QC_STATUS_BAD_STATE;
+    }
+    else
+    {
+        try
+        {
+            for ( size_t i = 0; i < m_sensors.size(); i++ )
+            {
+                for ( rs2_option o : m_sensors[i].get_supported_options() )
+                {
+                    RealSenseOptionInfo_t info;
+                    (void) ReadOption( i, o, info );
+                    options.push_back( info );
+                }
+            }
+        }
+        catch ( const std::exception &e )
+        {
+            QC_ERROR( "camera '%s': failed to list the sensor options: %s",
+                      m_config.cameraName.c_str(), e.what() );
+            status = QC_STATUS_FAIL;
+        }
+    }
+
+    return status;
+}
+
+void RealSenseImpl::LogActiveOptions( const char *when )
+{
+    for ( const RealSenseOption_t &opt : m_config.sensorOptions )
+    {
+        const int index = FindSensor( opt.module ); /* checked by ApplySensorOptions() */
+        if ( index < 0 )
+        {
+            continue;
+        }
+        try
+        {
+            for ( rs2_option o : m_sensors[index].get_supported_options() )
+            {
+                if ( OptionName( o ) != opt.option )
+                {
+                    continue;
+                }
+                RealSenseOptionInfo_t info;
+                if ( false == ReadOption( static_cast<size_t>( index ), o, info ) )
+                {
+                    QC_WARN( "camera '%s' %s: %s.%s cannot be read", m_config.cameraName.c_str(),
+                             when, opt.module.c_str(), opt.option.c_str() );
+                }
+                else
+                {
+                    const std::string text = info.valueDescription.empty()
+                                                     ? std::string()
+                                                     : " (" + info.valueDescription + ")";
+                    QC_INFO( "camera '%s' %s: %s.%s = %g%s", m_config.cameraName.c_str(), when,
+                             opt.module.c_str(), opt.option.c_str(),
+                             static_cast<double>( info.value ), text.c_str() );
+                    // Half a step, at least 0.5 for the integer options, tells a changed value.
+                    const float tolerance = std::max( 0.5f * info.step, 0.5f );
+                    if ( std::fabs( info.value - opt.value ) > tolerance )
+                    {
+                        QC_WARN( "camera '%s' %s: %s.%s is %g, not the configured %g",
+                                 m_config.cameraName.c_str(), when, opt.module.c_str(),
+                                 opt.option.c_str(), static_cast<double>( info.value ),
+                                 static_cast<double>( opt.value ) );
+                    }
+                }
+                break;
+            }
+        }
+        catch ( const std::exception &e )
+        {
+            QC_WARN( "camera '%s' %s: %s.%s cannot be read: %s", m_config.cameraName.c_str(), when,
+                     opt.module.c_str(), opt.option.c_str(), e.what() );
+        }
+    }
 }
 
 QCStatus_e RealSenseImpl::ApplyInterCamSync()
@@ -1715,6 +1843,9 @@ QCStatus_e RealSenseImpl::Start()
         }
         m_watchdog = std::thread( &RealSenseImpl::WatchdogMain, this );
 
+        // The configured options as the camera runs with them (INFO).
+        LogActiveOptions( "after start" );
+
         // realsense2_camera publish_tf: the static transforms once the sensors run, then, with
         // tf_publish_rate > 0, the dynamic ones.
         if ( m_config.publishTf )
@@ -1858,6 +1989,7 @@ void RealSenseImpl::HandleImage( QCRealSenseStream_e stream, const rs2::video_fr
             out.timestampNs = timing.stampNs;
             out.frameNumber = timing.frameNumber;
             FillInfo( info, stream, timing );
+            ReadMetadata( frame, info.metadata );
             m_monitor.OnFrame( stream, timing.stampNs, timing.frameNumber );
             Deliver( out, info );
         }
@@ -2049,6 +2181,7 @@ void RealSenseImpl::HandlePointcloud( const rs2::depth_frame &depth, const rs2::
     (void) out.frameId.Assign( m_opticalIds[stream].c_str() );
     RealSenseFrameInfo_t info;
     FillInfo( info, stream, timing );
+    ReadMetadata( depth, info.metadata );
     m_monitor.OnFrame( stream, timing.stampNs, timing.frameNumber );
     Deliver( out, info );
 }
@@ -2312,6 +2445,42 @@ RealSenseImpl::FrameTiming RealSenseImpl::Timing( const rs2::frame &frame )
     t.hostReceiveNs = ( hostNs < 0 ) ? 0u : static_cast<uint64_t>( hostNs );
 
     return t;
+}
+
+void RealSenseImpl::ReadMetadata( const rs2::frame &frame, RealSenseFrameMetadata_t &metadata )
+{
+    static const rs2_frame_metadata_value kKeys[QC_REALSENSE_METADATA_COUNT] = {
+            RS2_FRAME_METADATA_ACTUAL_EXPOSURE,
+            RS2_FRAME_METADATA_GAIN_LEVEL,
+            RS2_FRAME_METADATA_AUTO_EXPOSURE,
+            RS2_FRAME_METADATA_EXPOSURE_PRIORITY,
+            RS2_FRAME_METADATA_WHITE_BALANCE,
+            RS2_FRAME_METADATA_AUTO_WHITE_BALANCE_TEMPERATURE,
+            RS2_FRAME_METADATA_MANUAL_WHITE_BALANCE,
+            RS2_FRAME_METADATA_BRIGHTNESS,
+            RS2_FRAME_METADATA_CONTRAST,
+            RS2_FRAME_METADATA_SATURATION,
+            RS2_FRAME_METADATA_SHARPNESS,
+            RS2_FRAME_METADATA_HUE,
+            RS2_FRAME_METADATA_GAMMA,
+            RS2_FRAME_METADATA_BACKLIGHT_COMPENSATION,
+            RS2_FRAME_METADATA_LOW_LIGHT_COMPENSATION,
+            RS2_FRAME_METADATA_POWER_LINE_FREQUENCY,
+            RS2_FRAME_METADATA_FRAME_LASER_POWER,
+            RS2_FRAME_METADATA_FRAME_EMITTER_MODE,
+            RS2_FRAME_METADATA_FRAME_LED_POWER,
+            RS2_FRAME_METADATA_ACTUAL_FPS,
+            RS2_FRAME_METADATA_TEMPERATURE };
+
+    metadata = RealSenseFrameMetadata_t();
+    for ( int i = 0; i < QC_REALSENSE_METADATA_COUNT; i++ )
+    {
+        if ( frame.supports_frame_metadata( kKeys[i] ) )
+        {
+            metadata.value[i] = static_cast<int64_t>( frame.get_frame_metadata( kKeys[i] ) );
+            metadata.bValid[i] = true;
+        }
+    }
 }
 
 void RealSenseImpl::FillInfo( RealSenseFrameInfo_t &info, QCRealSenseStream_e stream,

@@ -94,6 +94,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line of a PointCloud2 topic adds the quality measured on every point: valid points (finite,
   not at the origin) in percent, their range min/avg/max in metres, and the colored points
   in percent of the valid ones.
+- RealSense QCNode: the camera control metadata of each frame in `RealSenseFrameInfo_t::metadata`
+  (`RealSenseFrameMetadata_t`, as the realsense2_camera `<stream>/metadata` topic): actual
+  exposure, gain level, auto exposure, white balance, laser power, emitter mode, actual fps and
+  the other `QCRealSenseMetadata_e` values the camera reports, each with a valid flag.
+  `GetSensorOptions()` lists every option of every sensor with its current value read from the
+  camera, range, default and value description. With `logLevel` INFO the configured
+  `sensorOptions` are logged again after `Start()` as the camera runs with them, with a warning
+  if the camera kept another value.
+- RealSense sample: `echo` prints the metadata of each image and pointcloud frame
+  (`actual_exposure=8500 gain_level=16 ...`); `info` prints every sensor option with its current
+  value after Start; Init logs the buffers allocated for `buffer_num`.
 
 ### Changed
 - RealSense QCNode: the camera is driven per sensor instead of through `rs2::pipeline`.
@@ -104,11 +115,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RealSenseMonitor_t` holds per-stream arrays; `uniteImuMethod` accepts `none`;
   hardware-clock timestamps are mapped to the host time instead of replaced by the
   arrival time.
+- RealSense QCNode: `RealSenseFrameInfo_t` has the frame metadata, which changes its size:
+  rebuild the users of `RealSense.hpp`.
 - RealSense QCNode: `QC_REALSENSE_STREAM_COUNT` is 12 (was 10) with the two TF streams,
   which changes the size of `RealSenseMonitor_t`: rebuild the users of `RealSense.hpp`.
   With the default `publishTf` true, a host gets one `TF_STATIC` event per Start.
 
 ### Fixed
+- RealSense: the `sensorOptions` (`sensor_options`) and `buffer_num` in use could not be checked:
+  the node logged an option only when it set it, before the sensors were opened, and nothing
+  showed the values the camera runs with, or the buffers allocated (above, under Added).
 - MsgRecorder sample: a PointCloud2 holds `width * height` points. An ordered cloud
   (RealSense `ordered_pc`) was counted as `width` points and reported inconsistent, so
   `Stop()` failed, and its points CSV held the first row only. A row may now be padded

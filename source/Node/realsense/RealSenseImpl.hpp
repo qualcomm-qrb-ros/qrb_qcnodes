@@ -68,6 +68,7 @@ public:
     QCStatus_e GetExtrinsics( QCRealSenseStream_e from, QCRealSenseStream_e to,
                               RealSenseExtrinsics_t &extrinsics );
     QCStatus_e GetImuInfo( QCRealSenseStream_e stream, RealSenseImuInfo_t &info );
+    QCStatus_e GetSensorOptions( std::vector<RealSenseOptionInfo_t> &options );
     QCStatus_e GetStaticTransforms( std::vector<QRB::Memory::TransformStamped_t> &transforms );
 
     static QCStatus_e EnumerateDevices( std::vector<RealSenseDeviceInfo_t> &devices );
@@ -131,6 +132,12 @@ private:
     QCStatus_e SelectProfiles();
     QCStatus_e FindProfile( QCRealSenseStream_e stream, StreamSetup &setup, bool bReference );
     QCStatus_e ApplySensorOptions();
+    /** @brief Logs the configured sensor options as the camera reports them now (INFO). */
+    void LogActiveOptions( const char *when );
+    /** @brief The current value and range of an option of sensor @p index; false if unreadable. */
+    bool ReadOption( size_t index, rs2_option option, RealSenseOptionInfo_t &info );
+    /** @brief The camera control metadata of a video frame. */
+    static void ReadMetadata( const rs2::frame &frame, RealSenseFrameMetadata_t &metadata );
     QCStatus_e ApplyInterCamSync();
     QCStatus_e OpenSensors();
     void CloseSensors();

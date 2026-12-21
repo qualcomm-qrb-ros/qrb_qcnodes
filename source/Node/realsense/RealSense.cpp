@@ -108,6 +108,11 @@ QCStatus_e RealSense::GetImuInfo( QCRealSenseStream_e stream, RealSenseImuInfo_t
     return m_pImpl->GetImuInfo( stream, info );
 }
 
+QCStatus_e RealSense::GetSensorOptions( std::vector<RealSenseOptionInfo_t> &options )
+{
+    return m_pImpl->GetSensorOptions( options );
+}
+
 QCStatus_e
 RealSense::GetStaticTransforms( std::vector<QRB::Memory::TransformStamped_t> &transforms )
 {

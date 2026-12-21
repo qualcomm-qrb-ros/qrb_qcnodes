@@ -213,7 +213,7 @@ The RealSense node (`QC_NODE_TYPE_REALSENSE`, [`include/QC/Node/RealSense.hpp`](
 | tf_static | qrb_contracts `TFMessageDescriptor_t`, the static transforms, once per Start (`publish_tf`) | `/tf_static` |
 | tf | qrb_contracts `TFMessageDescriptor_t`, the same transforms stamped now, at `tf_publish_rate` | `/tf` |
 
-Index 1 of every event is a `RealSenseFrameInfo_t`: stream, camera serial and logical camera name, librealsense frame number, the original sensor timestamp and its timestamp domain, the metadata sensor timestamp, the host receive time, the depth scale and the `CameraInfo` of the stream (K, D, R, P, distortion model, frame id).
+Index 1 of every event is a `RealSenseFrameInfo_t`: stream, camera serial and logical camera name, librealsense frame number, the original sensor timestamp and its timestamp domain, the metadata sensor timestamp, the host receive time, the depth scale, the `CameraInfo` of the stream (K, D, R, P, distortion model, frame id) and, as the realsense2_camera `<stream>/metadata` topic, the camera control metadata of the frame (`RealSenseFrameMetadata_t`: the actual exposure, gain level, auto exposure, white balance, laser power, emitter mode, actual fps, ..., each with a valid flag, as the camera reports them; the pointcloud and the aligned depth carry those of their depth frame).
 
 The static information that realsense2_camera publishes on latched topics is queried from the initialized node (`dynamic_cast<RealSense *>` of the `QCNodeIfs`):
 
@@ -223,9 +223,10 @@ The static information that realsense2_camera publishes on latched topics is que
 | `GetCameraInfo(stream)` | `<stream>/camera_info` (infra2 in the infra1 frame with `P[3] = -fx * baseline`) |
 | `GetExtrinsics(from, to)` | `extrinsics/depth_to_<stream>`, for the streams of `streams`: `QC_STATUS_UNSUPPORTED` for a stream the camera lacks |
 | `GetImuInfo(accel/gyro)` | `accel/imu_info`, `gyro/imu_info` |
+| `GetSensorOptions()` | `ros2 param dump` of the `<module>.<option>` parameters: every option of every sensor with its current value read from the camera, range, default and value description (e.g. the `visual_preset` name) |
 | `GetStaticTransforms()` (`TransformStamped_t` or a `TFMessageDescriptor_t`) | `/tf_static`: `camera_link` → `<camera>_<stream>_frame` → `<camera>_<stream>_optical_frame` |
 
-Hardware synchronization: `interCamSyncMode` (`depth_module.inter_cam_sync_mode`: 0 default, 1 master, 2 slave) is set before streaming; the nodes of one process with the same `syncGroup` may have only one master. `enableSync` (synchronized framesets of one camera) is a different thing, and is on with `alignDepth` or the pointcloud. Any other sensor option is set with `sensorOptions` (`depth_module.exposure=8500,rgb_camera.enable_auto_exposure=0`); an unknown or out-of-range option fails `Initialize()` with the list of the supported ones, as does an unsupported stream profile (with the supported profiles).
+Hardware synchronization: `interCamSyncMode` (`depth_module.inter_cam_sync_mode`: 0 default, 1 master, 2 slave) is set before streaming; the nodes of one process with the same `syncGroup` may have only one master. `enableSync` (synchronized framesets of one camera) is a different thing, and is on with `alignDepth` or the pointcloud. Any other sensor option is set with `sensorOptions` (`depth_module.exposure=8500,rgb_camera.enable_auto_exposure=0`); an unknown or out-of-range option fails `Initialize()` with the list of the supported ones, as does an unsupported stream profile (with the supported profiles). With `logLevel` `INFO` the node logs each configured option when it sets it at `Initialize()` (`set depth_module.exposure = 8500`) and again as the camera reports it after `Start()` (`after start: depth_module.exposure = 8500`), and warns if the camera runs with another value. The value used for each frame is in its metadata, e.g. the exposure chosen by the auto exposure. The camera keeps an option until it is powered off: an option that is not in `sensorOptions` keeps the value of the previous run (e.g. the auto exposure stays off after a run with `enable_auto_exposure=0`), so set every option the application depends on, and check the values with `GetSensorOptions()` or the frame metadata.
 
 Lifecycle: `Initialize()` opens the sensors with the stream profiles, so that an unsupported profile combination or a camera used by another process fails there; they stay open, and the camera held, until `DeInitialize()`. `Start()` and `Stop()` only start and stop the sensors, as realsense2_camera does: closing a sensor and opening it again right away stops the depth stream of a camera streaming depth and infrared after about 16 frames.
 
@@ -281,7 +282,7 @@ Without `-T` the sample runs until Ctrl+C.
 | --- | --- | --- |
 | `serial` | first camera found | Camera serial number (`serial_no`) |
 | `camera_name` | `camera` | Logical camera name and frame id prefix, e.g. `cam1` (`camera_name`) |
-| `list_devices`, `info` | `false` | Print the connected cameras and their streams / the camera and its streams, CameraInfo, extrinsics of the streams it has, IMU info and TF at Init |
+| `list_devices`, `info` | `false` | Print the connected cameras and their streams / the camera and its streams, CameraInfo, extrinsics of the streams it has, IMU info and TF at Init, and with `info` every sensor option with its current value after Start |
 | `color`, `depth` | `true` | Enable the streams (`enable_color`, `enable_depth`) |
 | `color_width`, `color_height`, `color_fps` | `640`, `480`, `30` | Color profile (`rgb_camera.color_profile`) |
 | `color_format` | `rgb8` | `rgb8`, `bgr8`, `rgba8`, `bgra8` or `yuv422_yuy2` (`rgb_camera.color_format`) |
@@ -305,15 +306,15 @@ Without `-T` the sample runs until Ctrl+C.
 | `publish_tf` | `true` | Deliver the static transforms (tf_static) at Start (`publish_tf`) |
 | `tf_publish_rate` | `0` | Hz, > 0 also delivers the same transforms stamped now (tf) at this rate; no effect with `publish_tf` false (`tf_publish_rate`) |
 | `clock` | `realtime` | Timestamps in `realtime` (the ROS time of realsense2_camera) or `monotonic` |
-| `buffer_num` | `4` | DMA buffers per image stream and for the pointcloud, 1 to 16 |
+| `buffer_num` | `4` | DMA buffers per image stream and for the pointcloud, 1 to 16; logged at Init with the buffers allocated |
 | `timeout_ms` | `1000` | Time without any sample reported as a timeout |
-| `echo` | `true` (`false` with `hz`) | Print each image and pointcloud, and one IMU sample out of 100 |
+| `echo` | `true` (`false` with `hz`) | Print each image and pointcloud with the metadata of its frame, and one IMU sample out of 100 |
 | `hz` | `false` | Print the rate of each stream once a second, like `ros2 topic hz` |
 | `<stream>_topic` | none | DataBroker topic of the descriptors (`std::shared_ptr<QCBufferDescriptorBase_t>`): `color`, `depth`, `aligned_depth`, `infra1`, `infra2`, `pointcloud`, `imu`, `accel`, `gyro`, `tf_static`, `tf` (a `TFMessageDescriptor_t` in heap memory; the DataBroker keeps no message for a later subscriber, so `tf_static`, published once per Start, needs a subscriber that subscribed before) |
 | `<stream>_frames_topic` | none | DataBroker topic of `DataFrames_t` for the image samples (Recorder, ...): `color`, `depth`, `aligned_depth`, `infra1`, `infra2`; rgb8 / bgr8 color as a `QC::Memory::ImageDescriptor_t` RGB888 / BGR888, the others as a plain buffer |
 | `imu_file` | none | Write every IMU sample to this CSV file |
 | `frame_log` | none | Write every sample (camera, serial, stream, frame number, timestamps) to this CSV file |
-| `log_level` | `ERROR` | Node log level; `INFO` also prints the camera, depth unit, sensor options and sync role |
+| `log_level` | `ERROR` | Node log level; `INFO` also prints the camera, depth unit, sensor options (as set, and as the camera runs with them after Start) and sync role |
 
 A numeric attribute must be a number and nothing more, in its range. An integer is decimal (a leading `0` is not octal: `010` is 10) or `0x` hexadecimal; `buffer_num` is 1 to 16. An invalid value, e.g. `4abc`, `2.5` for an integer, `4294967297` or `abc`, fails Init with the attribute and the value given:
 
@@ -335,6 +336,32 @@ rs0: imu stamp 1773417212.541964288 camera_imu_optical_frame angular_velocity (0
 ```
 
 `stamp` is the timestamp in seconds, `frame` the librealsense frame number, `step` the bytes per row and `center` the value of the image center: RGB, raw depth (× the depth unit printed with `info` is metres: 0.001 m on the D455, 0.0001 m by default on the D405; `0` means no depth there) or IR intensity. At rest the linear acceleration is about 9.8 m/s^2 and the angular velocity about 0.
+
+Each image and pointcloud line ends with the camera control metadata of its frame, the values the camera used for it (as the realsense2_camera `<stream>/metadata` topic; only those the camera reports). On a D405 with `sensor_options depth_module.enable_auto_exposure=0,depth_module.exposure=8500,depth_module.gain=16`:
+
+```
+d405: infra1 stamp 1773423121.308019200 frame 87 d405_infra1_optical_frame 640x480 mono8 step 640, center 28, actual_exposure=8500 gain_level=16 auto_exposure=0 exposure_priority=1 actual_fps=29993
+d405: color stamp 1773423121.308323328 frame 72 d405_color_optical_frame 640x480 rgb8 step 1920, center (33, 41, 42), actual_exposure=8500 gain_level=16 auto_exposure=0 auto_white_balance_temperature=1 manual_white_balance=4600 brightness=0 contrast=50 saturation=64 sharpness=50 hue=0 gamma=300 backlight_compensation=0 low_light_compensation=0 power_line_frequency=3 actual_fps=29993
+```
+
+With the auto exposure on (`enable_auto_exposure=1`) the values follow the scene: covering the lens, the D405 raised `actual_exposure` to 31979 (one frame period at 30 fps, as `exposure_priority=1` keeps the frame rate), then `gain_level` from 21 to 246.
+
+At Init the sample logs the buffers allocated for `buffer_num`, and with `log_level INFO` the node logs each sensor option as set and as the camera runs with it after Start:
+
+```
+SAMPLE_d405: ... INFO: buffer_num 16: color 16 x 921600 B, depth 16 x 614400 B; 23.4 MB of DMA memory
+d405: ... INFO: camera 'd405': set depth_module.exposure = 8500
+d405: ... INFO: camera 'd405' after start: depth_module.exposure = 8500
+```
+
+With `info`, the sample prints every sensor option after Start, with its current value, range, default and value description (29 on a D405):
+
+```
+d405: option depth_module.exposure = 8500, range [1, 165000] step 1 default 33000
+d405: option depth_module.enable_auto_exposure = 0, range [0, 1] step 1 default 1
+d405: option depth_module.visual_preset = 0 (Custom), range [0, 5] step 1 default 0
+d405: option depth_module.asic_temperature = 27, range [-40, 125] step 0 default 0, read only
+```
 
 At Stop the sample prints the node diagnostics per stream, then the camera status; `dropped`, `gaps`, `timeouts` and `errors` stay 0 in a healthy run:
 

@@ -8,7 +8,9 @@
  * The sample allocates buffer_num DMA buffers for each enabled image stream and the pointcloud,
  * gives them to the RealSense node and starts the camera. For every sample delivered through the
  * node callback it:
- *  - prints it, if echo is true (like `ros2 topic echo`; one IMU sample out of 100);
+ *  - prints it, if echo is true (like `ros2 topic echo`; one IMU sample out of 100), with the
+ *    camera control metadata of the frame (as the realsense2_camera <stream>/metadata topic):
+ *    the values the camera used for it, e.g. actual_exposure=8500 gain_level=16 auto_exposure=0;
  *  - measures the rate of its stream, if hz is true (like `ros2 topic hz`): once a second, and
  *    again at Stop, each enabled stream prints its configured profile, its average rate, the
  *    min/max/std dev of the intervals between the samples as they arrive, and the window, e.g.
@@ -23,7 +25,10 @@
  *    drops it;
  *  - otherwise gives the buffer back to the node at once.
  * With info true it prints, after Initialize, the camera, the CameraInfo of each enabled image
- * stream, the extrinsics and the static transforms (the realsense2_camera latched topics).
+ * stream, the extrinsics and the static transforms (the realsense2_camera latched topics), and,
+ * after Start, every sensor option with its current value, read from the camera (as
+ * `ros2 param dump`). Init logs the buffers allocated for buffer_num, e.g.
+ *   buffer_num 16: color 16 x 921600 B, depth 16 x 614400 B; 23.4 MB of DMA memory
  *
  * A numeric attribute must be a number and nothing more, in its range: an integer is decimal (a
  * leading 0 is not octal) or 0x hexadecimal. An invalid one fails Init() with
@@ -34,7 +39,8 @@
  *   camera_name  : the logical camera name and frame id prefix, default camera [camera_name]
  *   list_devices : print the connected cameras and their streams at Init, default false
  *   info         : print the camera and its streams, CameraInfo, extrinsics (of the streams
- *                  the camera has) and TF at Init, default false
+ *                  the camera has) and TF at Init, and every sensor option after Start,
+ *                  default false
  *   color        : enable the color stream, default true [enable_color]
  *   color_width, color_height, color_fps : default 640, 480, 30 [rgb_camera.color_profile]
  *   color_format : rgb8 (default), bgr8, rgba8, bgra8, yuv422_yuy2 [rgb_camera.color_format]
@@ -84,7 +90,10 @@
  *   frame_log    : write every sample to this CSV file, default "" (none):
  *                  camera_name,serial,stream,frame_number,timestamp_ns,sensor_timestamp_ms,
  *                  timestamp_domain,metadata_sensor_timestamp_us,host_receive_ns
- *   log_level    : the node log level, default ERROR
+ *   log_level    : the node log level, default ERROR; INFO also logs the sensor_options as set
+ *                  at Init and as the camera runs with them after Start. The camera keeps an
+ *                  option until it is powered off: one not in sensor_options keeps the value of
+ *                  the previous run
  *
  * Examples:
  *   # print color and depth frames
@@ -245,17 +254,19 @@ private:
     QCStatus_e AllocateClouds( uint32_t width, uint32_t height, bool bTexture );
     void PrintDevices();
     void PrintInfo();
+    void PrintOptions();
+    void PrintBuffers();
     void PublishFrames( DataPublisher<DataFrames_t> &pub, const RealSenseImageDescriptor_t &image,
                         const std::shared_ptr<ReleaseToken> &token );
     void OnEvent( const QCNodeEventInfo_t &eventInfo );
-    void OnImage( const RealSenseImageDescriptor_t &image );
-    void OnCloud( const PointCloudDescriptor_t &cloud );
+    void OnImage( const RealSenseImageDescriptor_t &image, const RealSenseFrameInfo_t *pInfo );
+    void OnCloud( const PointCloudDescriptor_t &cloud, const RealSenseFrameInfo_t *pInfo );
     void OnImu( const ImuDescriptor_t &imu, QCRealSenseStream_e stream );
     void OnTf( const QRB::Memory::TFMessageDescriptor_t &tf, QCRealSenseStream_e stream );
     void EchoTf( const QRB::Memory::TFMessageDescriptor_t &tf, QCRealSenseStream_e stream );
     void LogFrame( const RealSenseFrameInfo_t &info );
-    void EchoImage( const RealSenseImageDescriptor_t &image );
-    void EchoCloud( const PointCloudDescriptor_t &cloud );
+    void EchoImage( const RealSenseImageDescriptor_t &image, const RealSenseFrameInfo_t *pInfo );
+    void EchoCloud( const PointCloudDescriptor_t &cloud, const RealSenseFrameInfo_t *pInfo );
     void EchoImu( const ImuDescriptor_t &imu, QCRealSenseStream_e stream );
     void OnRate( QCRealSenseStream_e stream );
     void PrintRates();
@@ -669,6 +680,7 @@ QCStatus_e SampleRealSense::Init( std::string name, SampleConfig_t &config )
     {
         m_releaser = std::make_shared<Releaser>();
         m_releaser->pNode = m_node.get();
+        PrintBuffers();
         if ( m_bInfo )
         {
             PrintInfo();
@@ -772,6 +784,29 @@ std::string StreamList( const RealSenseDeviceInfo_t &dev )
 bool HasStream( const RealSenseDeviceInfo_t &dev, QCRealSenseStream_e stream )
 {
     return dev.streams.end() != std::find( dev.streams.begin(), dev.streams.end(), stream );
+}
+
+/**
+ * @brief The camera control metadata of a frame for the echo line, e.g.
+ * ", actual_exposure=8500 gain_level=16 auto_exposure=0 ...", or "" if the camera reports none.
+ */
+std::string MetadataText( const RealSenseFrameInfo_t *pInfo )
+{
+    std::string text;
+    if ( nullptr != pInfo )
+    {
+        for ( int i = 0; i < QC_REALSENSE_METADATA_COUNT; i++ )
+        {
+            if ( pInfo->metadata.bValid[i] )
+            {
+                text += ( text.empty() ? ", " : " " ) +
+                        std::string(
+                                RealSenseMetadataName( static_cast<QCRealSenseMetadata_e>( i ) ) ) +
+                        "=" + std::to_string( pInfo->metadata.value[i] );
+            }
+        }
+    }
+    return text;
 }
 }   // namespace
 
@@ -889,6 +924,75 @@ void SampleRealSense::PrintInfo()
     fflush( stdout );
 }
 
+void SampleRealSense::PrintBuffers()
+{
+    std::string text;
+    double total = 0.0;
+
+    for ( int s = QC_REALSENSE_STREAM_COLOR; s < QC_REALSENSE_STREAM_COUNT; s++ )
+    {
+        const QCRealSenseStream_e stream = static_cast<QCRealSenseStream_e>( s );
+        uint32_t count = 0;
+        size_t size = 0;
+        if ( QC_REALSENSE_STREAM_POINTCLOUD == stream )
+        {
+            count = static_cast<uint32_t>( m_clouds.size() );
+            size = m_clouds.empty() ? 0u : m_clouds.front().size;
+        }
+        else
+        {
+            for ( const RealSenseImageDescriptor_t &image : m_images )
+            {
+                if ( stream == image.stream )
+                {
+                    count++;
+                    size = image.size;
+                }
+            }
+        }
+        if ( count > 0u )
+        {
+            text += ( text.empty() ? "" : ", " ) + std::string( RealSenseStreamName( stream ) ) +
+                    " " + std::to_string( count ) + " x " + std::to_string( size ) + " B";
+            total += static_cast<double>( count ) * static_cast<double>( size );
+        }
+    }
+    QC_INFO( "buffer_num %u: %s; %.1f MB of DMA memory", m_bufferNum,
+             text.empty() ? "no buffer" : text.c_str(), total / ( 1024.0 * 1024.0 ) );
+}
+
+void SampleRealSense::PrintOptions()
+{
+    RealSense *pRs = dynamic_cast<RealSense *>( m_node.get() );
+    std::vector<RealSenseOptionInfo_t> options;
+    const char *n = m_name.c_str();
+
+    if ( ( nullptr == pRs ) || ( QC_STATUS_OK != pRs->GetSensorOptions( options ) ) )
+    {
+        printf( "%s: failed to read the sensor options\n", n );
+    }
+    else
+    {
+        printf( "%s: %u sensor options after Start\n", n, static_cast<uint32_t>( options.size() ) );
+        for ( const RealSenseOptionInfo_t &o : options )
+        {
+            if ( false == o.bReadable )
+            {
+                printf( "%s: option %s.%s not readable\n", n, o.module.c_str(), o.option.c_str() );
+                continue;
+            }
+            const std::string text =
+                    o.valueDescription.empty() ? std::string() : " (" + o.valueDescription + ")";
+            printf( "%s: option %s.%s = %g%s, range [%g, %g] step %g default %g%s\n", n,
+                    o.module.c_str(), o.option.c_str(), static_cast<double>( o.value ),
+                    text.c_str(), static_cast<double>( o.min ), static_cast<double>( o.max ),
+                    static_cast<double>( o.step ), static_cast<double>( o.def ),
+                    o.bReadOnly ? ", read only" : "" );
+        }
+    }
+    fflush( stdout );
+}
+
 QCStatus_e SampleRealSense::Start()
 {
     m_imuCount = 0;
@@ -902,6 +1006,11 @@ QCStatus_e SampleRealSense::Start()
     if ( QC_STATUS_OK != ret )
     {
         QC_ERROR( "failed to start the RealSense node: %d", ret );
+    }
+    else if ( m_bInfo )
+    {
+        // The options as the camera runs with them, as realsense2_camera `ros2 param dump`.
+        PrintOptions();
     }
 
     return ret;
@@ -930,11 +1039,11 @@ void SampleRealSense::OnEvent( const QCNodeEventInfo_t &eventInfo )
     }
     if ( nullptr != pImage )
     {
-        OnImage( *pImage );
+        OnImage( *pImage, pInfo );
     }
     else if ( nullptr != pCloud )
     {
-        OnCloud( *pCloud );
+        OnCloud( *pCloud, pInfo );
     }
     else if ( ( nullptr != pImu ) && ( nullptr != pInfo ) )
     {
@@ -965,7 +1074,8 @@ void SampleRealSense::LogFrame( const RealSenseFrameInfo_t &info )
     }
 }
 
-void SampleRealSense::OnImage( const RealSenseImageDescriptor_t &image )
+void SampleRealSense::OnImage( const RealSenseImageDescriptor_t &image,
+                               const RealSenseFrameInfo_t *pInfo )
 {
     StreamCtx &ctx = m_streams[image.stream];
 
@@ -975,7 +1085,7 @@ void SampleRealSense::OnImage( const RealSenseImageDescriptor_t &image )
     }
     if ( m_bEcho )
     {
-        EchoImage( image );
+        EchoImage( image, pInfo );
     }
 
     if ( ctx.bPub || ctx.bFramesPub )
@@ -1006,7 +1116,8 @@ void SampleRealSense::OnImage( const RealSenseImageDescriptor_t &image )
     }
 }
 
-void SampleRealSense::OnCloud( const PointCloudDescriptor_t &cloud )
+void SampleRealSense::OnCloud( const PointCloudDescriptor_t &cloud,
+                               const RealSenseFrameInfo_t *pInfo )
 {
     StreamCtx &ctx = m_streams[QC_REALSENSE_STREAM_POINTCLOUD];
 
@@ -1016,7 +1127,7 @@ void SampleRealSense::OnCloud( const PointCloudDescriptor_t &cloud )
     }
     if ( m_bEcho )
     {
-        EchoCloud( cloud );
+        EchoCloud( cloud, pInfo );
     }
 
     if ( ctx.bPub )
@@ -1183,7 +1294,8 @@ void SampleRealSense::EchoTf( const QRB::Memory::TFMessageDescriptor_t &tf,
     fflush( stdout );
 }
 
-void SampleRealSense::EchoImage( const RealSenseImageDescriptor_t &image )
+void SampleRealSense::EchoImage( const RealSenseImageDescriptor_t &image,
+                                 const RealSenseFrameInfo_t *pInfo )
 {
     /* Print the center pixel as a quick sanity check of the image content. */
     const uint32_t bpp = RealSenseEncodingBytesPerPixel( image.encoding.CStr() );
@@ -1209,13 +1321,14 @@ void SampleRealSense::EchoImage( const RealSenseImageDescriptor_t &image )
                          static_cast<uint32_t>( pCenter[2] ) );
     }
     printf( "%s: %s stamp %" PRIu64 ".%09" PRIu64 " frame %" PRIu64 " %s %ux%u %s step %u, "
-            "center %s\n",
+            "center %s%s\n",
             m_name.c_str(), RealSenseStreamName( image.stream ), image.timestampNs / nsPerSec,
             image.timestampNs % nsPerSec, image.frameNumber, image.frameId.CStr(), image.width,
-            image.height, image.encoding.CStr(), image.step, value );
+            image.height, image.encoding.CStr(), image.step, value, MetadataText( pInfo ).c_str() );
 }
 
-void SampleRealSense::EchoCloud( const PointCloudDescriptor_t &cloud )
+void SampleRealSense::EchoCloud( const PointCloudDescriptor_t &cloud,
+                                 const RealSenseFrameInfo_t *pInfo )
 {
     const uint64_t nsPerSec = 1000000000u;
     const uint32_t n = cloud.GetNumPoints();
@@ -1229,11 +1342,12 @@ void SampleRealSense::EchoCloud( const PointCloudDescriptor_t &cloud )
         (void) memcpy( xyz, pPoint, sizeof( xyz ) );
     }
     printf( "%s: pointcloud stamp %" PRIu64 ".%09" PRIu64 " %s %ux%u points %u step %u%s, middle "
-            "point (%.3f, %.3f, %.3f)\n",
+            "point (%.3f, %.3f, %.3f)%s\n",
             m_name.c_str(), cloud.timestampNs / nsPerSec, cloud.timestampNs % nsPerSec,
             cloud.frameId.CStr(), cloud.width, cloud.height, n, cloud.pointStep,
             ( cloud.numFields > 3u ) ? " xyzrgb" : " xyz", static_cast<double>( xyz[0] ),
-            static_cast<double>( xyz[1] ), static_cast<double>( xyz[2] ) );
+            static_cast<double>( xyz[1] ), static_cast<double>( xyz[2] ),
+            MetadataText( pInfo ).c_str() );
 }
 
 void SampleRealSense::EchoImu( const ImuDescriptor_t &imu, QCRealSenseStream_e stream )
