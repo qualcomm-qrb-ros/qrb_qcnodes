@@ -303,7 +303,7 @@ Without `-T` the sample runs until Ctrl+C.
 | `publish_tf` | `true` | Deliver the static transforms (tf_static) at Start (`publish_tf`) |
 | `tf_publish_rate` | `0` | Hz, > 0 also delivers the same transforms stamped now (tf) at this rate; no effect with `publish_tf` false (`tf_publish_rate`) |
 | `clock` | `realtime` | Timestamps in `realtime` (the ROS time of realsense2_camera) or `monotonic` |
-| `buffer_num` | `4` | DMA buffers per image stream and for the pointcloud |
+| `buffer_num` | `4` | DMA buffers per image stream and for the pointcloud, 1 to 16 |
 | `timeout_ms` | `1000` | Time without any sample reported as a timeout |
 | `echo` | `true` (`false` with `hz`) | Print each image and pointcloud, and one IMU sample out of 100 |
 | `hz` | `false` | Print the rate of each stream once a second, like `ros2 topic hz` |
@@ -312,6 +312,12 @@ Without `-T` the sample runs until Ctrl+C.
 | `imu_file` | none | Write every IMU sample to this CSV file |
 | `frame_log` | none | Write every sample (camera, serial, stream, frame number, timestamps) to this CSV file |
 | `log_level` | `ERROR` | Node log level; `INFO` also prints the camera, depth unit, sensor options and sync role |
+
+A numeric attribute must be a number and nothing more, in its range. An integer is decimal (a leading `0` is not octal: `010` is 10) or `0x` hexadecimal; `buffer_num` is 1 to 16. An invalid value, e.g. `4abc`, `2.5` for an integer, `4294967297` or `abc`, fails Init with the attribute and the value given:
+
+```
+ERROR: invalid buffer_num "4abc": an integer from 1 to 16
+```
 
 #### Output
 
