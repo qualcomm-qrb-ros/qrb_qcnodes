@@ -721,7 +721,13 @@ public:
     QCNodeConfigIfs &GetConfigurationIfs() override;
     QCNodeMonitoringIfs &GetMonitoringIfs() override;
 
-    /** @brief Starts the sensors, samples are then delivered through the callback. */
+    /**
+     * @brief Starts the sensors, samples are then delivered through the callback. On a camera with
+     * a separate RGB sensor (D455) streaming color and depth, the depth sensor starts once the
+     * first color frame has arrived, at most 1 s after the RGB sensor (about 0.4 s): otherwise the
+     * camera stops the depth for about 200 ms when the color starts and restarts its frame
+     * counter from 0. Start() returns once all the sensors are started.
+     */
     QCStatus_e Start() override;
 
     /**

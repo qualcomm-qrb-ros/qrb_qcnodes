@@ -29,6 +29,9 @@ namespace Node
 namespace
 {
 
+/* Start(): the longest wait for the first color frame before the depth sensor starts. */
+constexpr uint32_t kFirstColorWaitMs = 1000u;
+
 using QRB::Memory::ImuDescriptor_t;
 using QRB::Memory::PointCloudDescriptor_t;
 using QRB::Memory::Quaternion_t;
@@ -1805,9 +1808,56 @@ QCStatus_e RealSenseImpl::Start()
                     m_sensorOpen[i] = true;
                 }
             }
-            // All the sensors start together, once all are open.
-            for ( i = 0; i < m_sensors.size(); i++ )
+            // All the sensors start together, once all are open. On a camera with a separate RGB
+            // sensor (D455), the firmware synchronizes the depth with the color: if the depth
+            // already streams when the first color frame comes, it stops the depth for about
+            // 200 ms and restarts its frame counter from 0. So the depth sensor starts last, once
+            // the first color frame has arrived (at most kFirstColorWaitMs later).
+            const int depth = FindSensor( "depth_module" );
+            const int rgb = FindSensor( "rgb_camera" );
+            const bool bDepthAfterColor = ( depth >= 0 ) && ( rgb >= 0 ) && ( depth != rgb ) &&
+                                          m_sensorOpen[depth] && m_sensorOpen[rgb] &&
+                                          m_streams[QC_REALSENSE_STREAM_COLOR].bEnabled;
+            std::vector<size_t> order;
+            for ( size_t k = 0; k < m_sensors.size(); k++ )
             {
+                if ( ( false == bDepthAfterColor ) || ( static_cast<int>( k ) != depth ) )
+                {
+                    order.push_back( k );
+                }
+            }
+            if ( bDepthAfterColor )
+            {
+                order.push_back( static_cast<size_t>( depth ) );
+            }
+            m_bFirstColor = false;
+            const auto startTime = std::chrono::steady_clock::now();
+            for ( size_t k : order )
+            {
+                i = k;
+                if ( bDepthAfterColor && ( static_cast<int>( i ) == depth ) )
+                {
+                    std::unique_lock<std::mutex> lock( m_firstColorLock );
+                    const bool bColor = m_firstColorCv.wait_for(
+                            lock, std::chrono::milliseconds( kFirstColorWaitMs ),
+                            [this]() { return m_bFirstColor.load(); } );
+                    const long long waitedMs =
+                            std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - startTime )
+                                    .count();
+                    if ( bColor )
+                    {
+                        QC_INFO( "camera '%s': depth_module started after the first color frame, "
+                                 "%lld ms after rgb_camera",
+                                 m_config.cameraName.c_str(), waitedMs );
+                    }
+                    else
+                    {
+                        QC_WARN( "camera '%s': no color frame within %u ms, depth_module started "
+                                 "anyway (its frame counter may restart once)",
+                                 m_config.cameraName.c_str(), kFirstColorWaitMs );
+                    }
+                }
                 if ( m_sensorOpen[i] )
                 {
                     const bool bMotion = ( "motion_module" == m_modules[i] ) ||
@@ -1864,6 +1914,15 @@ QCStatus_e RealSenseImpl::Start()
 void RealSenseImpl::OnVideo( const rs2::frame &frame )
 {
     m_lastSampleNs = ClockNs( CLOCK_MONOTONIC );
+    if ( ( false == m_bFirstColor.load() ) &&
+         ( RS2_STREAM_COLOR == frame.get_profile().stream_type() ) )
+    {
+        {
+            std::lock_guard<std::mutex> lock( m_firstColorLock );
+            m_bFirstColor = true;
+        }
+        m_firstColorCv.notify_all();
+    }
 
     try
     {

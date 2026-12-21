@@ -234,6 +234,12 @@ private:
     std::condition_variable m_watchdogCv;
     bool m_bRunning = false;
 
+    /* Start(): with a separate RGB sensor, the depth sensor starts once the first color frame has
+     * arrived (see Start()). Set by the RGB sensor thread. */
+    std::mutex m_firstColorLock;
+    std::condition_variable m_firstColorCv;
+    std::atomic<bool> m_bFirstColor{ false };
+
     /* publishTf: the TF thread delivers TF_STATIC at Start(), then TF at tfPublishRate. Only that
      * thread writes the storage and the descriptor pointing to it, between Start() and Stop(). */
     std::vector<QRB::Memory::TransformStamped_t> m_tfStorage;
