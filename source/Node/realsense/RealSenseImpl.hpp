@@ -28,7 +28,9 @@ namespace Node
  *
  * The camera is driven per sensor, as realsense2_camera does: each librealsense sensor
  * (depth_module, rgb_camera, motion_module) is opened with the stream profiles of the enabled
- * streams it carries, and started with its own callback.
+ * streams it carries, and started with its own callback. A sensor is opened once, by
+ * Initialize(), and closed by DeInitialize(): Start() and Stop() only start and stop it (see
+ * OpenSensors()).
  *
  * Threading model:
  *  - Initialize/Start/Stop/DeInitialize are called by the application thread.
@@ -130,7 +132,8 @@ private:
     QCStatus_e FindProfile( QCRealSenseStream_e stream, StreamSetup &setup, bool bReference );
     QCStatus_e ApplySensorOptions();
     QCStatus_e ApplyInterCamSync();
-    QCStatus_e CheckSensorsOpen();
+    QCStatus_e OpenSensors();
+    void CloseSensors();
     void ComputeCalibration();
     void ComputeStaticTransforms();
     QCStatus_e RegisterSyncRole();

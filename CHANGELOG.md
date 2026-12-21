@@ -102,6 +102,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   With the default `publishTf` true, a host gets one `TF_STATIC` event per Start.
 
 ### Fixed
+- RealSense QCNode: the depth stream stopped after about 16 frames when depth and infrared
+  were streamed together (with or without color, `alignDepth` or `enableSync`; on a D405 at
+  720p infrared stopped too). `Initialize()` opened and closed each sensor to check the
+  profiles, and `Start()` opened it again right away, which the camera does not recover from.
+  A sensor is now opened once, by `Initialize()`, and closed by `DeInitialize()`; `Start()`
+  and `Stop()` only start and stop it, as realsense2_camera does. An unsupported profile
+  combination or a camera used by another process still fails `Initialize()`, and the camera
+  is held from `Initialize()` to `DeInitialize()`.
 - RealSense sample: the numeric attributes (`buffer_num`, the widths, heights and fps,
   `accel_fps`, `gyro_fps`, `inter_cam_sync_mode`, `timeout_ms`, `tf_publish_rate`) are parsed
   strictly, and an invalid one fails Init with the attribute and the value given, e.g.

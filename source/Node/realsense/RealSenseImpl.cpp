@@ -453,7 +453,7 @@ RealSenseImpl::Initialize( const RealSenseConfig_t &config, QCNodeEventCallBack_
             }
             if ( QC_STATUS_OK == status )
             {
-                status = CheckSensorsOpen();
+                status = OpenSensors();
             }
             if ( QC_STATUS_OK == status )
             {
@@ -1179,20 +1179,24 @@ void RealSenseImpl::UnregisterSyncRole()
     }
 }
 
-QCStatus_e RealSenseImpl::CheckSensorsOpen()
+QCStatus_e RealSenseImpl::OpenSensors()
 {
     QCStatus_e status = QC_STATUS_OK;
 
-    // Open and close each sensor once, so that a profile combination the sensor does not support
-    // together, or a camera used by another process, is reported here and not at Start().
+    // Each sensor is opened once here and stays open until DeInitialize(), so that a profile
+    // combination the sensor does not support together, or a camera used by another process, is
+    // reported here and not at Start(). Start() and Stop() only start and stop the sensors.
+    // Closing a sensor and opening it again right away (an open/close check here, then the open
+    // at Start()) stops the depth stream of a D405 or D455 streaming depth and infrared: the
+    // camera then delivers about 16 depth frames and no more.
     for ( size_t i = 0; ( QC_STATUS_OK == status ) && ( i < m_sensors.size() ); i++ )
     {
-        if ( false == m_sensorProfiles[i].empty() )
+        if ( ( false == m_sensorProfiles[i].empty() ) && ( false == m_sensorOpen[i] ) )
         {
             try
             {
                 m_sensors[i].open( m_sensorProfiles[i] );
-                m_sensors[i].close();
+                m_sensorOpen[i] = true;
             }
             catch ( const std::exception &e )
             {
@@ -1204,6 +1208,25 @@ QCStatus_e RealSenseImpl::CheckSensorsOpen()
     }
 
     return status;
+}
+
+void RealSenseImpl::CloseSensors()
+{
+    for ( size_t i = 0; i < m_sensorOpen.size(); i++ )
+    {
+        if ( m_sensorOpen[i] )
+        {
+            try
+            {
+                m_sensors[i].close();
+            }
+            catch ( const std::exception &e )
+            {
+                QC_ERROR( "failed to close %s: %s", m_modules[i].c_str(), e.what() );
+            }
+            m_sensorOpen[i] = false;
+        }
+    }
 }
 
 const rs2::stream_profile *RealSenseImpl::ProfileOf( QCRealSenseStream_e stream ) const
@@ -1644,9 +1667,11 @@ QCStatus_e RealSenseImpl::Start()
                 m_asyncer = std::make_unique<rs2::asynchronous_syncer>();
                 m_asyncer->start( [this]( rs2::frame frame ) { OnSynced( frame ); } );
             }
+            // The sensors were opened by Initialize() and stay open (see OpenSensors()): only a
+            // sensor that is not open yet is opened here.
             for ( i = 0; i < m_sensors.size(); i++ )
             {
-                if ( false == m_sensorProfiles[i].empty() )
+                if ( ( false == m_sensorProfiles[i].empty() ) && ( false == m_sensorOpen[i] ) )
                 {
                     m_sensors[i].open( m_sensorProfiles[i] );
                     m_sensorOpen[i] = true;
@@ -2613,21 +2638,7 @@ void RealSenseImpl::StopStreaming()
             m_sensorStarted[i] = false;
         }
     }
-    for ( size_t i = 0; i < m_sensorOpen.size(); i++ )
-    {
-        if ( m_sensorOpen[i] )
-        {
-            try
-            {
-                m_sensors[i].close();
-            }
-            catch ( const std::exception &e )
-            {
-                QC_ERROR( "failed to close %s: %s", m_modules[i].c_str(), e.what() );
-            }
-            m_sensorOpen[i] = false;
-        }
-    }
+    // The sensors stay open until DeInitialize() (see OpenSensors()).
     m_asyncer.reset();
 }
 
@@ -2663,6 +2674,7 @@ void RealSenseImpl::Reset()
         m_watch->pImpl = nullptr;
     }
     UnregisterSyncRole();
+    CloseSensors();
     m_align.reset();
     m_pointcloud.reset();
     m_asyncer.reset();
