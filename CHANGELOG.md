@@ -120,6 +120,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RealSense QCNode: `QC_REALSENSE_STREAM_COUNT` is 12 (was 10) with the two TF streams,
   which changes the size of `RealSenseMonitor_t`: rebuild the users of `RealSense.hpp`.
   With the default `publishTf` true, a host gets one `TF_STATIC` event per Start.
+- README, RealSense sample: the parameter reference. `QCNodeSampleApp -h` lists the
+  application options only, so README now lists those options and every RealSense
+  attribute with its type, default, allowed values or range and realsense2_camera parameter,
+  grouped by function, and the value rules (only `true` is a true bool).
 
 ### Fixed
 - RealSense sample, `hz`: the rates were printed only when a sample arrived, so nothing was

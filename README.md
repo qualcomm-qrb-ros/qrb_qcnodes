@@ -278,50 +278,107 @@ qcrun QCNodeSampleApp -d \
 
 Without `-T` the sample runs until Ctrl+C.
 
-| Attribute | Default | Description (realsense2_camera parameter) |
-| --- | --- | --- |
-| `serial` | first camera found | Camera serial number (`serial_no`) |
-| `camera_name` | `camera` | Logical camera name and frame id prefix, e.g. `cam1` (`camera_name`) |
-| `list_devices`, `info` | `false` | Print the connected cameras and their streams / the camera and its streams, CameraInfo, extrinsics of the streams it has, IMU info and TF at Init, and with `info` every sensor option with its current value after Start |
-| `color`, `depth` | `true` | Enable the streams (`enable_color`, `enable_depth`) |
-| `color_width`, `color_height`, `color_fps` | `640`, `480`, `30` | Color profile (`rgb_camera.color_profile`) |
-| `color_format` | `rgb8` | `rgb8`, `bgr8`, `rgba8`, `bgra8` or `yuv422_yuy2` (`rgb_camera.color_format`) |
-| `depth_width`, `depth_height`, `depth_fps` | `640`, `480`, `30` | Depth profile, Z16 (`depth_module.depth_profile`) |
-| `infra1`, `infra2` | `false` | Enable the left / right IR stream (`enable_infra1`, `enable_infra2`) |
-| `infra_width`, `infra_height`, `infra_fps` | `640`, `480`, `30` | IR profile (`depth_module.infra_profile`) |
-| `infra_format` | `mono8` | `mono8` or `mono16` (`depth_module.infra1_format`) |
-| `align_depth` | `false` | Also deliver the depth aligned to color (`align_depth.enable`) |
-| `pointcloud` | `false` | Deliver the point cloud (`pointcloud.enable`) |
-| `pointcloud_texture` | `color` | `color` (xyz + rgb) or `none` (xyz) (`pointcloud.stream_filter`) |
-| `ordered_pc`, `allow_no_texture_points` | `false` | (`pointcloud.ordered_pc`, `pointcloud.allow_no_texture_points`) |
-| `enable_sync` | `false` | Synchronized framesets of this camera (`enable_sync`) |
-| `imu` | `false` | Enable accel and gyro |
-| `accel`, `gyro` | the `imu` value | (`enable_accel`, `enable_gyro`) |
-| `accel_fps`, `gyro_fps` | `0` (camera default) | IMU rates, as listed by `rs-enumerate-devices -c` (`accel_fps`, `gyro_fps`) |
-| `unite_imu_method` | `copy` | `none`, `copy` or `linear_interpolation` (`unite_imu_method` 0, 1, 2) |
-| `raw_imu` | `false` | With `copy` / `linear_interpolation`, also deliver the accel and gyro samples |
-| `inter_cam_sync_mode` | `-1` (unchanged) | `0` default, `1` master, `2` slave (`depth_module.inter_cam_sync_mode`) |
-| `sync_group` | `default` | Hardware sync group: one master per group in the process |
-| `sensor_options` | none | `<module>.<option>=<value>,...` (`<module>.<option>`), e.g. `depth_module.exposure=8500` |
-| `publish_tf` | `true` | Deliver the static transforms (tf_static) at Start (`publish_tf`) |
-| `tf_publish_rate` | `0` | Hz, > 0 also delivers the same transforms stamped now (tf) at this rate; no effect with `publish_tf` false (`tf_publish_rate`) |
-| `clock` | `realtime` | Timestamps in `realtime` (the ROS time of realsense2_camera) or `monotonic` |
-| `buffer_num` | `4` | DMA buffers per image stream and for the pointcloud, 1 to 16; logged at Init with the buffers allocated |
-| `timeout_ms` | `1000` | Time without any sample reported as a timeout |
-| `echo` | `true` (`false` with `hz`) | Print each image and pointcloud with the metadata of its frame, and one IMU sample out of 100 |
-| `hz` | `false` | Print the rate of each stream every `hz_period` seconds, like `ros2 topic hz` |
-| `hz_period` | `1` | Seconds between two rate prints with `hz`, 0.1 to 3600; the `last <n>s` rate is over this period |
-| `<stream>_topic` | none | DataBroker topic of the descriptors (`std::shared_ptr<QCBufferDescriptorBase_t>`): `color`, `depth`, `aligned_depth`, `infra1`, `infra2`, `pointcloud`, `imu`, `accel`, `gyro`, `tf_static`, `tf` (a `TFMessageDescriptor_t` in heap memory; the DataBroker keeps no message for a later subscriber, so `tf_static`, published once per Start, needs a subscriber that subscribed before) |
-| `<stream>_frames_topic` | none | DataBroker topic of `DataFrames_t` for the image samples (Recorder, ...): `color`, `depth`, `aligned_depth`, `infra1`, `infra2`; rgb8 / bgr8 color as a `QC::Memory::ImageDescriptor_t` RGB888 / BGR888, the others as a plain buffer |
-| `imu_file` | none | Write every IMU sample to this CSV file |
-| `frame_log` | none | Write every sample (camera, serial, stream, frame number, timestamps) to this CSV file |
-| `log_level` | `ERROR` | Node log level; `INFO` also prints the camera, depth unit, sensor options (as set, and as the camera runs with them after Start) and sync role |
+#### Parameters
 
-A numeric attribute must be a number and nothing more, in its range. An integer is decimal (a leading `0` is not octal: `010` is 10) or `0x` hexadecimal; `buffer_num` is 1 to 16. An invalid value, e.g. `4abc`, `2.5` for an integer, `4294967297` or `abc`, fails Init with the attribute and the value given:
+`QCNodeSampleApp -h` prints the options of the application only. The parameters of a RealSense node are the `-k <attribute> -v <value>` pairs that follow its `-n <name> -t RealSense`, listed in the tables below.
 
 ```
-ERROR: invalid buffer_num "4abc": an integer from 1 to 16
+qcrun QCNodeSampleApp [-d] [-T run_time_seconds] -n <name> -t RealSense [-k <attribute> -v <value>]... [-n <name> -t <type> ...]...
 ```
+
+| Option | Description |
+| --- | --- |
+| `-n <name>` | Node instance name. It starts a new node: the `-t`, `-k` and `-v` after it belong to this node |
+| `-t <type>` | Node type, `RealSense` |
+| `-k <attribute> -v <value>` | One attribute of the current node, repeated for each attribute |
+| `-d` | Debug logging of the application |
+| `-T <seconds>` | Run for this time, then Stop and Deinit; default: until Ctrl+C |
+| `-h`, `-V` | Help of the application, version |
+| `-c <clientName>` | HeteroScheduler client name, in builds with `QC_ENABLE_HS` only |
+
+Value rules:
+
+- **bool**: only `true` is true. Any other value, `1`, `TRUE` and `yes` included, is false.
+- **integer**: decimal, or `0x` hexadecimal; a leading `0` is not octal (`010` is 10). **real**: a finite number. A number must be nothing more, in its range. An invalid value, e.g. `4abc`, `2.5` for an integer, `4294967297` or `abc`, fails Init with the attribute and the value given:
+
+  ```
+  ERROR: invalid buffer_num "4abc": an integer from 1 to 16
+  ```
+
+- **string**: taken as given; the node checks the allowed values at Init. A stream profile or a sensor option that the camera does not have fails Init with the list of the supported ones.
+
+**Device and diagnostics**
+
+| Attribute | Type | Default | Values | Description (realsense2_camera parameter) |
+| --- | --- | --- | --- | --- |
+| `serial` | string | first camera found | serial number | Camera serial number (`serial_no`) |
+| `camera_name` | string | `camera` | not empty | Logical camera name and frame id prefix, e.g. `cam1` (`camera_name`) |
+| `list_devices` | bool | `false` | | Print the connected cameras and their stream profiles at Init (`rs-enumerate-devices`) |
+| `info` | bool | `false` | | Print the camera and its streams, CameraInfo, extrinsics of the streams it has, IMU info and TF at Init, and every sensor option with its current value, range and default after Start (the latched topics, `ros2 param dump`) |
+| `log_level` | string | `ERROR` | `VERBOSE`, `DEBUG`, `INFO`, `WARN`, `ERROR` | Node log level; `INFO` also prints the camera, depth unit, sensor options (as set, and as the camera runs with them after Start) and sync role |
+| `echo` | bool | `true` (`false` with `hz`) | | Print each image and pointcloud with the metadata of its frame, and one IMU sample out of 100 (`ros2 topic echo`) |
+| `hz` | bool | `false` | | Print the rate of each stream every `hz_period` seconds (`ros2 topic hz`) |
+| `hz_period` | real | `1` | 0.1 to 3600 s | Seconds between two rate prints with `hz`; the `last <n>s` rate is over this period |
+| `frame_log` | string | none | file path | Write every sample to this CSV file: `camera_name,serial,stream,frame_number,timestamp_ns,sensor_timestamp_ms,timestamp_domain,metadata_sensor_timestamp_us,host_receive_ns` |
+| `imu_file` | string | none | file path | Write every IMU sample to this CSV file: `index,frame_number,timestamp_ns,gyro_x,gyro_y,gyro_z,accel_x,accel_y,accel_z,stream` |
+| `timeout_ms` | integer | `1000` | 1 to 4294967295 ms | Time without any sample reported as a timeout |
+| `buffer_num` | integer | `4` | 1 to 16 | DMA buffers per image stream and for the pointcloud; logged at Init with the buffers allocated |
+
+**Image streams**
+
+| Attribute | Type | Default | Values | Description (realsense2_camera parameter) |
+| --- | --- | --- | --- | --- |
+| `color`, `depth` | bool | `true` | | Enable the streams (`enable_color`, `enable_depth`); at least one stream must be enabled |
+| `color_width`, `color_height`, `color_fps` | integer | `640`, `480`, `30` | a color profile of the camera | Color profile (`rgb_camera.color_profile`) |
+| `color_format` | string | `rgb8` | `rgb8`, `bgr8`, `rgba8`, `bgra8`, `yuv422_yuy2` | Color format (`rgb_camera.color_format`) |
+| `depth_width`, `depth_height`, `depth_fps` | integer | `640`, `480`, `30` | a depth profile of the camera | Depth profile, Z16 (`depth_module.depth_profile`) |
+| `infra1`, `infra2` | bool | `false` | | Enable the left / right IR stream (`enable_infra1`, `enable_infra2`) |
+| `infra_width`, `infra_height`, `infra_fps` | integer | `640`, `480`, `30` | an IR profile of the camera | IR profile of infra1 and infra2 (`depth_module.infra_profile`) |
+| `infra_format` | string | `mono8` | `mono8`, `mono16` | IR format (`depth_module.infra1_format`) |
+| `align_depth` | bool | `false` | needs `color` and `depth` | Also deliver the depth aligned to color (`align_depth.enable`) |
+| `enable_sync` | bool | `false` | | Synchronized framesets of this camera (`enable_sync`) |
+
+**Pointcloud**
+
+| Attribute | Type | Default | Values | Description (realsense2_camera parameter) |
+| --- | --- | --- | --- | --- |
+| `pointcloud` | bool | `false` | needs `depth` | Deliver the point cloud (`pointcloud.enable`) |
+| `pointcloud_texture` | string | `color` | `color`, `none` | `color` (xyz + rgb, needs the color stream in `rgb8`, `bgr8`, `rgba8` or `bgra8`) or `none` (xyz) (`pointcloud.stream_filter`) |
+| `ordered_pc` | bool | `false` | | Organized cloud, width x height, a pixel without depth as 0, 0, 0 (`pointcloud.ordered_pc`) |
+| `allow_no_texture_points` | bool | `false` | | Keep the points without color (`pointcloud.allow_no_texture_points`) |
+
+**IMU** (D455)
+
+| Attribute | Type | Default | Values | Description (realsense2_camera parameter) |
+| --- | --- | --- | --- | --- |
+| `imu` | bool | `false` | | Enable accel and gyro |
+| `accel`, `gyro` | bool | the `imu` value | | Enable the accel / gyro alone (`enable_accel`, `enable_gyro`) |
+| `accel_fps`, `gyro_fps` | integer | `0` (camera default) | a rate of `rs-enumerate-devices -c` | IMU rates, e.g. 200 (`accel_fps`, `gyro_fps`) |
+| `unite_imu_method` | string | `copy` | `none`, `copy`, `linear_interpolation` | Unite accel and gyro into the imu stream (`unite_imu_method` 0, 1, 2) |
+| `raw_imu` | bool | `false` | | With `copy` / `linear_interpolation`, also deliver the accel and gyro samples |
+
+**Sensor options, hardware sync and clock**
+
+| Attribute | Type | Default | Values | Description (realsense2_camera parameter) |
+| --- | --- | --- | --- | --- |
+| `sensor_options` | string | none | `<module>.<option>=<number>,...` | Set at Init, e.g. `depth_module.exposure=8500,rgb_camera.enable_auto_exposure=0` (`<module>.<option>`). Modules: `depth_module`, `rgb_camera` (D455), `motion_module`; `info` lists every option of the camera |
+| `inter_cam_sync_mode` | integer | `-1` (unchanged) | `0` default, `1` master, `2` slave, within the camera range | Hardware sync mode (`depth_module.inter_cam_sync_mode`) |
+| `sync_group` | string | `default` | | Hardware sync group: one master per group in the process |
+| `clock` | string | `realtime` | `realtime`, `monotonic` | Timestamps in `realtime` (the ROS time of realsense2_camera) or `monotonic` |
+
+**TF**
+
+| Attribute | Type | Default | Values | Description (realsense2_camera parameter) |
+| --- | --- | --- | --- | --- |
+| `publish_tf` | bool | `true` | | Deliver the static transforms (tf_static) at Start (`publish_tf`) |
+| `tf_publish_rate` | real | `0` | 0 to 1000 Hz | > 0 also delivers the same transforms stamped now (tf) at this rate; no effect with `publish_tf` false (`tf_publish_rate`) |
+
+**DataBroker topics**
+
+| Attribute | Type | Default | Values | Description |
+| --- | --- | --- | --- | --- |
+| `<stream>_topic` | string | none (no publish) | topic name | DataBroker topic of the descriptors (`std::shared_ptr<QCBufferDescriptorBase_t>`): `color`, `depth`, `aligned_depth`, `infra1`, `infra2`, `pointcloud`, `imu`, `accel`, `gyro`, `tf_static`, `tf` (a `TFMessageDescriptor_t` in heap memory; the DataBroker keeps no message for a later subscriber, so `tf_static`, published once per Start, needs a subscriber that subscribed before). Record the pointcloud with the MsgRecorder sample |
+| `<stream>_frames_topic` | string | none (no publish) | topic name | DataBroker topic of `DataFrames_t` for the image samples (Recorder, ...): `color`, `depth`, `aligned_depth`, `infra1`, `infra2`; rgb8 / bgr8 color as a `QC::Memory::ImageDescriptor_t` RGB888 / BGR888, the others as a plain buffer |
 
 #### Output
 
