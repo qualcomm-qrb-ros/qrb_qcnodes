@@ -436,12 +436,25 @@ rs0: connected yes, sync mode 0, timeouts 0, errors 0, disconnects 0, release er
 `-k hz -v true` measures the arrival rate of each stream, as `ros2 topic hz` does. A timer prints it every `hz_period` seconds (default 1, e.g. `-k hz_period -v 5`), whether samples arrive or not, and the sample prints it again at Stop:
 
 ```
-rs0: color 640x480    average rate: 30.002	min: 0.032s max: 0.035s std dev: 0.00045s window: 299	last 1s: 30.000
-rs0: depth 640x480    average rate: 30.001	min: 0.032s max: 0.035s std dev: 0.00047s window: 299	last 1s: 30.000
-rs0: imu 200Hz        average rate: 199.980	min: 0.004s max: 0.006s std dev: 0.00031s window: 1995	last 1s: 200.000
+rs0: color 640x480    average rate: 30.002	min: 0.032s max: 0.035s std dev: 0.00045s window: 30	last 1s: 30.000
+rs0: depth 640x480    average rate: 30.001	min: 0.032s max: 0.035s std dev: 0.00047s window: 30	last 1s: 30.000
+rs0: imu 200Hz        average rate: 199.980	min: 0.004s max: 0.006s std dev: 0.00031s window: 200	last 1s: 200.000
 ```
 
-`min`, `max` and `std dev` are taken over the intervals between consecutive samples, `window` is the number of intervals since Start, and `average rate` is their average since Start. `last <n>s` is the rate of the last `hz_period` seconds, the samples received since the previous line. A stream without a sample in the last period, e.g. after the camera was unplugged, prints how long it has been without one, as `ros2 topic hz` prints "no new messages":
+`min`, `max` and `std dev` are taken over the intervals between consecutive samples that ended in the period of the line, `window` is the number of those intervals, and `average rate` is their average. Each line starts over, so a gap shows in the line of its period only and does not keep `max` high until Stop; e.g. a D405 whose depth pauses once when the color starts:
+
+```
+d405: depth 640x480    average rate: 15.043	min: 0.033s max: 0.531s std dev: 0.12407s window: 15	last 1s: 16.000
+d405: depth 640x480    average rate: 30.001	min: 0.033s max: 0.034s std dev: 0.00007s window: 30	last 1s: 30.000
+```
+
+`last <n>s` is the rate of the last `hz_period` seconds, the samples received since the previous line. At Stop the line takes all the intervals since Start and ends with `since Start`, so a start-up gap still shows there in `max`:
+
+```
+d405: depth 640x480    average rate: 29.468	min: 0.033s max: 0.531s std dev: 0.01812s window: 878	since Start
+```
+
+A stream without a sample in the last period, e.g. after the camera was unplugged, prints how long it has been without one, as `ros2 topic hz` prints "no new messages":
 
 ```
 rs0: color 640x480    no new samples for 3.0s	last 1s: 0.000
@@ -450,15 +463,15 @@ rs0: color 640x480    no new samples for 3.0s	last 1s: 0.000
 For example, a D455 streaming color, unplugged 19 s after Start (`-T 25`):
 
 ```
-d455: color 640x480    average rate: 29.988	min: 0.033s max: 0.034s std dev: 0.00005s window: 556	last 1s: 30.000
+d455: color 640x480    average rate: 29.988	min: 0.033s max: 0.034s std dev: 0.00005s window: 30	last 1s: 30.000
 d455: ... ERROR: camera 'd455' (serial 263022302563) disconnected
 d455: RealSense error event 9 (camera disconnected?)
-d455: color 640x480    average rate: 29.987	min: 0.033s max: 0.034s std dev: 0.00005s window: 575	last 1s: 19.000
+d455: color 640x480    average rate: 29.987	min: 0.033s max: 0.034s std dev: 0.00005s window: 19	last 1s: 19.000
 d455: color 640x480    no new samples for 1.4s	last 1s: 0.000
 d455: ... WARN: camera 'd455': no RealSense sample within 1000 ms
 d455: color 640x480    no new samples for 2.4s	last 1s: 0.000
 ...
-d455: color 640x480    average rate: 29.987	min: 0.033s max: 0.034s std dev: 0.00005s window: 575
+d455: color 640x480    average rate: 29.987	min: 0.033s max: 0.034s std dev: 0.00005s window: 575	since Start
 d455: color 640x480    last sample 5.4s before Stop
 d455: color 576 (dropped 0, gaps 0, missed 0, max consecutive missed 0, fps 29.99 (last 1s stream, ended 5.4s before Stop))
 d455: connected no, sync mode 0, timeouts 4, errors 1, disconnects 1, release errors 0

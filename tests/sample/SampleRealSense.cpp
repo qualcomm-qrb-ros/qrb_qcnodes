@@ -13,15 +13,17 @@
  *    the values the camera used for it, e.g. actual_exposure=8500 gain_level=16 auto_exposure=0;
  *  - measures the rate of its stream, if hz is true (like `ros2 topic hz`): once a second, from a
  *    timer every hz_period seconds (default 1), whether samples arrive or not, each enabled
- *    stream prints its configured profile, its average rate since Start, the min/max/std dev of
- *    the intervals between the samples as they arrive, the window and the rate of the last
- *    hz_period seconds, e.g.
+ *    stream prints its configured profile, the average rate, min/max/std dev and number
+ *    (window) of the intervals between the samples that ended in that period, and the rate of
+ *    the last hz_period seconds, e.g.
  *      rs0: color 640x480    average rate: 30.002  min: 0.032s max: 0.035s std dev: 0.00045s
- *      window: 299   last 1s: 30.000   (on one line);
+ *      window: 30    last 1s: 30.000   (on one line);
+ *    each period starts over, so that one start-up gap shows in its period only;
  *    a stream without a sample in the last hz_period prints
  *      rs0: color 640x480    no new samples for 3.0s   last 1s: 0.000
- *    (as `ros2 topic hz` "no new messages"). At Stop it prints the averages again, with
- *    "last sample <n>s before Stop" for a stream that had stopped;
+ *    (as `ros2 topic hz` "no new messages"). At Stop it prints the same values over all the
+ *    intervals since Start, marked "since Start", with "last sample <n>s before Stop" for a
+ *    stream that had stopped;
  *  - writes one line per sample to frame_log, if set, for the frame and synchronization checks
  *    (tests/tools/realsense_sync_report.py);
  *  - publishes it on the DataBroker topic of its stream (<stream>_topic), if set, as a
@@ -230,20 +232,37 @@ private:
         BufferDescriptor_t descriptor; /* the node matches the buffer by address */
     };
 
-    /** @brief The rate of one stream, from the arrival times of its samples, as ros2 topic hz. */
+    /** @brief The intervals between consecutive samples: count, average, min, max, std dev. */
+    struct IntervalStats
+    {
+        uint64_t count = 0;
+        double sum = 0.0; /* seconds */
+        double sumSq = 0.0;
+        double min = 0.0;
+        double max = 0.0;
+
+        void Reset();
+        void Add( double dt );
+        /* "average rate: ... window: <count>", without a line end. */
+        void PrintFields() const;
+    };
+
+    /** @brief The rate of one stream, from the arrival times of its samples, as ros2 topic hz.
+     * The live line of each hz_period takes the intervals that ended in that period only, so
+     * that one start-up gap shows in its period and not until Stop; the Stop line takes all the
+     * intervals since Start. */
     struct RateStats
     {
         std::string label; /* the configured profile, e.g. "color 640x480" */
         bool bHaveLast = false;
         std::chrono::steady_clock::time_point last;
-        uint64_t intervals = 0;
-        double sum = 0.0; /* seconds */
-        double sumSq = 0.0;
-        double min = 0.0;
-        double max = 0.0;
+        IntervalStats total;  /* since Start */
+        IntervalStats period; /* since the last live print */
         uint64_t periodSamples = 0; /* samples since the last live print */
 
         void Reset();
+        /* The next live print takes the samples from now on. */
+        void StartPeriod();
         void Add( std::chrono::steady_clock::time_point now );
         void Print( const std::string &sampleName ) const;
         void PrintLive( const std::string &sampleName, std::chrono::steady_clock::time_point now,
@@ -1042,7 +1061,7 @@ QCStatus_e SampleRealSense::Start()
             std::lock_guard<std::mutex> lock( m_rateLock );
             for ( StreamCtx &ctx : m_streams )
             {
-                ctx.rate.periodSamples = 0;
+                ctx.rate.StartPeriod();
             }
             m_lastRatePrint = std::chrono::steady_clock::now();
             m_bRateRunning = true;
@@ -1416,14 +1435,44 @@ void SampleRealSense::EchoImu( const ImuDescriptor_t &imu, QCRealSenseStream_e s
             imu.linear_acceleration.y, imu.linear_acceleration.z, m_imuCount );
 }
 
-void SampleRealSense::RateStats::Reset()
+void SampleRealSense::IntervalStats::Reset()
 {
-    bHaveLast = false;
-    intervals = 0;
+    count = 0;
     sum = 0.0;
     sumSq = 0.0;
     min = 0.0;
     max = 0.0;
+}
+
+void SampleRealSense::IntervalStats::Add( double dt )
+{
+    min = ( 0 == count ) ? dt : std::min( min, dt );
+    max = ( 0 == count ) ? dt : std::max( max, dt );
+    sum += dt;
+    sumSq += dt * dt;
+    count++;
+}
+
+void SampleRealSense::IntervalStats::PrintFields() const
+{
+    const double mean = ( count > 0u ) ? sum / static_cast<double>( count ) : 0.0;
+    const double variance =
+            ( count > 0u ) ? std::max( 0.0, sumSq / static_cast<double>( count ) - mean * mean )
+                           : 0.0;
+    printf( "average rate: %.3f\tmin: %.3fs max: %.3fs std dev: %.5fs window: %" PRIu64,
+            ( mean > 0.0 ) ? 1.0 / mean : 0.0, min, max, std::sqrt( variance ), count );
+}
+
+void SampleRealSense::RateStats::Reset()
+{
+    bHaveLast = false;
+    total.Reset();
+    StartPeriod();
+}
+
+void SampleRealSense::RateStats::StartPeriod()
+{
+    period.Reset();
     periodSamples = 0;
 }
 
@@ -1431,12 +1480,10 @@ void SampleRealSense::RateStats::Add( std::chrono::steady_clock::time_point now 
 {
     if ( bHaveLast )
     {
+        // An interval belongs to the period in which it ends.
         const double dt = std::chrono::duration<double>( now - last ).count();
-        min = ( 0 == intervals ) ? dt : std::min( min, dt );
-        max = ( 0 == intervals ) ? dt : std::max( max, dt );
-        sum += dt;
-        sumSq += dt * dt;
-        intervals++;
+        total.Add( dt );
+        period.Add( dt );
     }
     last = now;
     bHaveLast = true;
@@ -1445,15 +1492,11 @@ void SampleRealSense::RateStats::Add( std::chrono::steady_clock::time_point now 
 
 void SampleRealSense::RateStats::Print( const std::string &sampleName ) const
 {
-    if ( intervals > 0 )
+    if ( total.count > 0 )
     {
-        const double mean = sum / static_cast<double>( intervals );
-        const double variance =
-                std::max( 0.0, sumSq / static_cast<double>( intervals ) - mean * mean );
-        printf( "%s: %-16s average rate: %.3f\tmin: %.3fs max: %.3fs std dev: %.5fs "
-                "window: %" PRIu64 "\n",
-                sampleName.c_str(), label.c_str(), ( mean > 0.0 ) ? 1.0 / mean : 0.0, min, max,
-                std::sqrt( variance ), intervals );
+        printf( "%s: %-16s ", sampleName.c_str(), label.c_str() );
+        total.PrintFields();
+        printf( "\tsince Start\n" );
     }
 }
 
@@ -1473,22 +1516,19 @@ void SampleRealSense::RateStats::PrintLive( const std::string &sampleName,
         printf( "%s: %-16s no new samples for %.1fs\tlast %gs: 0.000\n", sampleName.c_str(),
                 label.c_str(), std::chrono::duration<double>( now - last ).count(), configuredSec );
     }
-    else if ( 0u == intervals )
+    else if ( 0u == period.count )
     {
+        // Samples in the period but no interval ending in it: only the first sample.
         printf( "%s: %-16s first sample\tlast %gs: %.3f\n", sampleName.c_str(), label.c_str(),
                 configuredSec, current );
     }
     else
     {
-        const double mean = sum / static_cast<double>( intervals );
-        const double variance =
-                std::max( 0.0, sumSq / static_cast<double>( intervals ) - mean * mean );
-        printf( "%s: %-16s average rate: %.3f\tmin: %.3fs max: %.3fs std dev: %.5fs "
-                "window: %" PRIu64 "\tlast %gs: %.3f\n",
-                sampleName.c_str(), label.c_str(), ( mean > 0.0 ) ? 1.0 / mean : 0.0, min, max,
-                std::sqrt( variance ), intervals, configuredSec, current );
+        printf( "%s: %-16s ", sampleName.c_str(), label.c_str() );
+        period.PrintFields();
+        printf( "\tlast %gs: %.3f\n", configuredSec, current );
     }
-    periodSamples = 0;
+    StartPeriod();
 }
 
 void SampleRealSense::OnRate( QCRealSenseStream_e stream )
@@ -1557,7 +1597,7 @@ void SampleRealSense::PrintRates()
                     ctx.rate.bHaveLast
                             ? std::chrono::duration<double>( now - ctx.rate.last ).count()
                             : 0.0;
-            if ( ( ctx.rate.intervals > 0u ) && ( idle > 1.5 ) )
+            if ( ( ctx.rate.total.count > 0u ) && ( idle > 1.5 ) )
             {
                 printf( "%s: %-16s last sample %.1fs before Stop\n", m_name.c_str(),
                         ctx.rate.label.c_str(), idle );
