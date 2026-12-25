@@ -1235,6 +1235,28 @@ QCStatus_e RealSenseImpl::ApplyInterCamSync()
         QC_INFO( "camera '%s': hardware sync group '%s', role %s (inter_cam_sync_mode %d)",
                  m_config.cameraName.c_str(), m_config.syncGroup.c_str(),
                  ( 0 == mode ) ? "default" : ( ( 1 == mode ) ? "master" : "slave" ), mode );
+        // The camera keeps its sync role until it is power cycled: with interCamSyncMode -1
+        // (unchanged) a role set by an earlier run stays. A slave without a master signal
+        // delivers its stereo streams (depth, infra) erratically, the color not.
+        if ( ( m_config.interCamSyncMode < 0 ) && ( 0 != mode ) )
+        {
+            QC_WARN( "camera '%s' (serial %s) kept hardware sync role %s (inter_cam_sync_mode "
+                     "%d) from an earlier run: set inter_cam_sync_mode 0 unless hardware sync "
+                     "is wanted",
+                     m_config.cameraName.c_str(), m_deviceInfo.serial.c_str(),
+                     ( 1 == mode ) ? "master" : "slave", mode );
+        }
+        // The sync signal drives the stereo module (depth, infra); the color of the camera is
+        // locked to its own stereo module. Without a depth or infra stream, the color of a
+        // master or slave free-runs, with a phase set by its start time.
+        if ( ( 0 != mode ) && ( false == m_config.enableDepth ) &&
+             ( false == m_config.enableInfra1 ) && ( false == m_config.enableInfra2 ) )
+        {
+            QC_WARN( "camera '%s': hardware sync role %s (inter_cam_sync_mode %d) without a "
+                     "depth or infra stream: the camera synchronizes through its stereo module, "
+                     "so its color is not synchronized; enable depth or infra1/infra2",
+                     m_config.cameraName.c_str(), ( 1 == mode ) ? "master" : "slave", mode );
+        }
         if ( ( m_config.interCamSyncMode >= 0 ) && ( mode != m_config.interCamSyncMode ) )
         {
             QC_ERROR( "camera '%s' kept inter_cam_sync_mode %d instead of %d",

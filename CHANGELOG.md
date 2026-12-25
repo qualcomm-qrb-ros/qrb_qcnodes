@@ -126,6 +126,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   grouped by function, and the value rules (only `true` is a true bool).
 
 ### Fixed
+- RealSense QCNode: a camera with a hardware sync role (`interCamSyncMode` 1 or 2) and color
+  only is not synchronized, as the sync signal drives the stereo module and the D455 color is
+  locked to it: the color of each camera free-runs and the inter-camera gap (3 to 12 ms with
+  five D455) follows the start order. `Initialize()` now warns for a camera with a sync role
+  and neither depth nor infrared; README (multi-camera hardware synchronization) says to
+  stream depth or infrared on every camera, with measured gaps.
+- RealSense QCNode: with `interCamSyncMode` -1 (unchanged, the default), a camera left as
+  master or slave by an earlier run kept that role silently, and a slave without a master
+  signal delivers its depth and infrared erratically. `Initialize()` now warns when such a
+  camera has a sync mode other than 0. README: set `inter_cam_sync_mode` 0 in tests without
+  hardware sync.
+- RealSense sample, `hz`: `min`, `max`, `std dev`, `average rate` and `window` of the line
+  printed every `hz_period` were taken over all the intervals since Start, so one start-up gap
+  (e.g. 0.53 s of depth on a D405) kept `max` high until the end of the run. Each
+  line now takes the intervals that ended in its period only; the line at Stop still takes all
+  the intervals since Start and ends with `since Start`.
 - RealSense sample, `hz`: the rates were printed only when a sample arrived, so nothing was
   printed once a stream stopped (e.g. the camera unplugged), and the Stop line `fps` of the
   node, the rate of its last 1 s window, read as the rate at Stop. A timer now prints the rates

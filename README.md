@@ -362,7 +362,7 @@ Value rules:
 | Attribute | Type | Default | Values | Description (realsense2_camera parameter) |
 | --- | --- | --- | --- | --- |
 | `sensor_options` | string | none | `<module>.<option>=<number>,...` | Set at Init, e.g. `depth_module.exposure=8500,rgb_camera.enable_auto_exposure=0` (`<module>.<option>`). Modules: `depth_module`, `rgb_camera` (D455), `motion_module`; `info` lists every option of the camera |
-| `inter_cam_sync_mode` | integer | `-1` (unchanged) | `0` default, `1` master, `2` slave, within the camera range | Hardware sync mode (`depth_module.inter_cam_sync_mode`) |
+| `inter_cam_sync_mode` | integer | `-1` (unchanged) | `0` default, `1` master, `2` slave, within the camera range | Hardware sync mode (`depth_module.inter_cam_sync_mode`); the camera keeps it until power off, so with `-1` a mode of an earlier run stays (warned at Init): set `0` in tests without hardware sync |
 | `sync_group` | string | `default` | | Hardware sync group: one master per group in the process |
 | `clock` | string | `realtime` | `realtime`, `monotonic` | Timestamps in `realtime` (the ROS time of realsense2_camera) or `monotonic` |
 
@@ -436,12 +436,22 @@ rs0: connected yes, sync mode 0, timeouts 0, errors 0, disconnects 0, release er
 `-k hz -v true` measures the arrival rate of each stream, as `ros2 topic hz` does. A timer prints it every `hz_period` seconds (default 1, e.g. `-k hz_period -v 5`), whether samples arrive or not, and the sample prints it again at Stop:
 
 ```
-rs0: color 640x480    average rate: 30.002	min: 0.032s max: 0.035s std dev: 0.00045s window: 299	last 1s: 30.000
-rs0: depth 640x480    average rate: 30.001	min: 0.032s max: 0.035s std dev: 0.00047s window: 299	last 1s: 30.000
-rs0: imu 200Hz        average rate: 199.980	min: 0.004s max: 0.006s std dev: 0.00031s window: 1995	last 1s: 200.000
+rs0: color 640x480    average rate: 30.002	min: 0.032s max: 0.035s std dev: 0.00045s window: 30	last 1s: 30.000
+rs0: depth 640x480    average rate: 30.001	min: 0.032s max: 0.035s std dev: 0.00047s window: 30	last 1s: 30.000
+rs0: imu 200Hz        average rate: 199.980	min: 0.004s max: 0.006s std dev: 0.00031s window: 200	last 1s: 200.000
 ```
 
-`min`, `max` and `std dev` are taken over the intervals between consecutive samples, `window` is the number of intervals since Start, and `average rate` is their average since Start. `last <n>s` is the rate of the last `hz_period` seconds, the samples received since the previous line. A stream without a sample in the last period, e.g. after the camera was unplugged, prints how long it has been without one, as `ros2 topic hz` prints "no new messages":
+`min`, `max` and `std dev` are taken over the intervals between consecutive samples that ended in the period of the line, `window` is the number of those intervals, and `average rate` is their average. `last <n>s` is the rate of the last `hz_period` seconds, the samples received since the previous line. Each line starts over, so a gap, e.g. at start-up, shows in the line of its period only and does not keep `max` high until Stop. At Stop the line takes all the intervals since Start and ends with `since Start`, so a gap at any time of the run still shows there in `max`. For example, a D405 streaming color, depth and the aligned depth (`align_depth`, `enable_sync`) for 30 s, a line of a period and the lines at Stop:
+
+```
+d405_1: depth 640x480    average rate: 29.993	min: 0.033s max: 0.033s std dev: 0.00005s window: 30	last 1s: 30.000
+...
+d405_1: color 640x480    average rate: 29.993	min: 0.033s max: 0.034s std dev: 0.00005s window: 885	since Start
+d405_1: depth 640x480    average rate: 29.993	min: 0.033s max: 0.034s std dev: 0.00005s window: 899	since Start
+d405_1: aligned 640x480  average rate: 30.002	min: 0.024s max: 0.034s std dev: 0.00032s window: 884	since Start
+```
+
+A stream without a sample in the last period, e.g. after the camera was unplugged, prints how long it has been without one, as `ros2 topic hz` prints "no new messages":
 
 ```
 rs0: color 640x480    no new samples for 3.0s	last 1s: 0.000
@@ -450,15 +460,15 @@ rs0: color 640x480    no new samples for 3.0s	last 1s: 0.000
 For example, a D455 streaming color, unplugged 19 s after Start (`-T 25`):
 
 ```
-d455: color 640x480    average rate: 29.988	min: 0.033s max: 0.034s std dev: 0.00005s window: 556	last 1s: 30.000
+d455: color 640x480    average rate: 29.988	min: 0.033s max: 0.034s std dev: 0.00005s window: 30	last 1s: 30.000
 d455: ... ERROR: camera 'd455' (serial 263022302563) disconnected
 d455: RealSense error event 9 (camera disconnected?)
-d455: color 640x480    average rate: 29.987	min: 0.033s max: 0.034s std dev: 0.00005s window: 575	last 1s: 19.000
+d455: color 640x480    average rate: 29.987	min: 0.033s max: 0.034s std dev: 0.00005s window: 19	last 1s: 19.000
 d455: color 640x480    no new samples for 1.4s	last 1s: 0.000
 d455: ... WARN: camera 'd455': no RealSense sample within 1000 ms
 d455: color 640x480    no new samples for 2.4s	last 1s: 0.000
 ...
-d455: color 640x480    average rate: 29.987	min: 0.033s max: 0.034s std dev: 0.00005s window: 575
+d455: color 640x480    average rate: 29.987	min: 0.033s max: 0.034s std dev: 0.00005s window: 575	since Start
 d455: color 640x480    last sample 5.4s before Stop
 d455: color 576 (dropped 0, gaps 0, missed 0, max consecutive missed 0, fps 29.99 (last 1s stream, ended 5.4s before Stop))
 d455: connected no, sync mode 0, timeouts 4, errors 1, disconnects 1, release errors 0
@@ -545,7 +555,25 @@ qcrun QCNodeSampleApp -d -T 600 \
     -k depth -v false -k infra1 -v true -k infra2 -v true -k echo -v false -k frame_log -v /tmp/cam3.csv
 ```
 
-A second master in the same `sync_group` fails `Initialize()`. On a host, [`tests/tools/realsense_sync_report.py`](tests/tools/realsense_sync_report.py) reports from the logs the rate, frame counter gaps, missing frame rate and maximum consecutive missing frames per camera and stream, the complete multi-camera frameset ratio, and the inter-camera timestamp gap (mean, std, P50, P90, P99, min, max, outliers) against the first camera:
+A second master in the same `sync_group` fails `Initialize()`.
+
+The sync signal drives the stereo module (depth and infrared) of each camera, and the color of a D455 is locked to the stereo module of the same camera. So every camera of the group must stream depth or infrared, as `infra1` and `infra2` above, at the rate of the color: with color only (`-k depth -v false` and no infrared), the stereo module does not stream, the color of each camera free-runs with the phase of its start, and the inter-camera gap is a few to 16 ms and depends on the order the nodes start. The node warns at `Initialize()` for such a camera:
+
+```
+WARN: camera 'cam2': hardware sync role slave (inter_cam_sync_mode 2) without a depth or infra stream: the camera synchronizes through its stereo module, so its color is not synchronized; enable depth or infra1/infra2
+```
+
+For example, five D455 (firmware 5.15.1.55) with color and `infra1` at 640x480 x 30 on every camera: mean inter-camera gap vs the master 0.014 to 0.032 ms on color and 0.018 to 0.040 ms on infra1; with color only, 3 to 12 ms.
+
+The camera keeps its sync mode until it is power cycled, and `inter_cam_sync_mode` `-1` (the default) does not change it: after a run like the one above, a later run without `inter_cam_sync_mode` still has cam1 as master and the others as slaves. A slave without the signal of a master delivers its depth and infrared frames erratically, while its color streams normally. The node then warns at `Initialize()`:
+
+```
+WARN: camera 'cam3' (serial <SN3>) kept hardware sync role slave (inter_cam_sync_mode 2) from an earlier run: set inter_cam_sync_mode 0 unless hardware sync is wanted
+```
+
+and the Stop line shows `sync mode 2`. In a test without hardware sync, set `-k inter_cam_sync_mode -v 0` on every camera, or power cycle the cameras.
+
+On a host, [`tests/tools/realsense_sync_report.py`](tests/tools/realsense_sync_report.py) reports from the logs the rate, frame counter gaps, missing frame rate and maximum consecutive missing frames per camera and stream, the complete multi-camera frameset ratio, and the inter-camera timestamp gap (mean, std, P50, P90, P99, min, max, outliers) against the first camera. A frameset is complete when every camera has a frame within half a frame period of the reference, which free-running cameras at the same rate also meet: judge the synchronization on the gap:
 
 ```bash
 python3 tests/tools/realsense_sync_report.py cam1.csv cam2.csv cam3.csv --streams color infra1 infra2
