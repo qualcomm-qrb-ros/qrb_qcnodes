@@ -71,6 +71,8 @@
  *   inter_cam_sync_mode : -1 unchanged (default), 0 default, 1 master, 2 slave
  *                  [depth_module.inter_cam_sync_mode]; the camera keeps it until power off:
  *                  set 0 in a test without hardware sync (-1 warns at Init for a mode != 0)
+ *                  with 1 or 2, also stream depth or infra1/infra2: the color is synchronized
+ *                  through the stereo module (warned at Init otherwise)
  *   sync_group   : the hardware sync group, one master per group, default "default"
  *   sensor_options : <module>.<option>=<value>,... e.g.
  *                  depth_module.exposure=8500,rgb_camera.enable_auto_exposure=0 [<module>.<option>]

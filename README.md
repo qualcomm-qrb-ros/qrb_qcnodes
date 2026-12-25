@@ -557,6 +557,14 @@ qcrun QCNodeSampleApp -d -T 600 \
 
 A second master in the same `sync_group` fails `Initialize()`.
 
+The sync signal drives the stereo module (depth and infrared) of each camera, and the color of a D455 is locked to the stereo module of the same camera. So every camera of the group must stream depth or infrared, as `infra1` and `infra2` above, at the rate of the color: with color only (`-k depth -v false` and no infrared), the stereo module does not stream, the color of each camera free-runs with the phase of its start, and the inter-camera gap is a few to 16 ms and depends on the order the nodes start. The node warns at `Initialize()` for such a camera:
+
+```
+WARN: camera 'cam2': hardware sync role slave (inter_cam_sync_mode 2) without a depth or infra stream: the camera synchronizes through its stereo module, so its color is not synchronized; enable depth or infra1/infra2
+```
+
+For example, five D455 (firmware 5.15.1.55) with color and `infra1` at 640x480 x 30 on every camera: mean inter-camera gap vs the master 0.014 to 0.032 ms on color and 0.018 to 0.040 ms on infra1; with color only, 3 to 12 ms.
+
 The camera keeps its sync mode until it is power cycled, and `inter_cam_sync_mode` `-1` (the default) does not change it: after a run like the one above, a later run without `inter_cam_sync_mode` still has cam1 as master and the others as slaves. A slave without the signal of a master delivers its depth and infrared frames erratically, while its color streams normally. The node then warns at `Initialize()`:
 
 ```
@@ -565,7 +573,7 @@ WARN: camera 'cam3' (serial <SN3>) kept hardware sync role slave (inter_cam_sync
 
 and the Stop line shows `sync mode 2`. In a test without hardware sync, set `-k inter_cam_sync_mode -v 0` on every camera, or power cycle the cameras.
 
-On a host, [`tests/tools/realsense_sync_report.py`](tests/tools/realsense_sync_report.py) reports from the logs the rate, frame counter gaps, missing frame rate and maximum consecutive missing frames per camera and stream, the complete multi-camera frameset ratio, and the inter-camera timestamp gap (mean, std, P50, P90, P99, min, max, outliers) against the first camera:
+On a host, [`tests/tools/realsense_sync_report.py`](tests/tools/realsense_sync_report.py) reports from the logs the rate, frame counter gaps, missing frame rate and maximum consecutive missing frames per camera and stream, the complete multi-camera frameset ratio, and the inter-camera timestamp gap (mean, std, P50, P90, P99, min, max, outliers) against the first camera. A frameset is complete when every camera has a frame within half a frame period of the reference, which free-running cameras at the same rate also meet: judge the synchronization on the gap:
 
 ```bash
 python3 tests/tools/realsense_sync_report.py cam1.csv cam2.csv cam3.csv --streams color infra1 infra2

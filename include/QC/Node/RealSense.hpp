@@ -97,6 +97,8 @@
  *     hardware synchronization role, set before streaming: 0 default, 1 master, 2 slave (any
  *     value the camera supports, e.g. 3 full slave). -1 leaves the camera setting unchanged;
  *     the camera keeps it until power off, so Initialize() warns when, with -1, it is not 0.
+ *     The sync signal drives the stereo module and the color is locked to it: a camera with
+ *     a sync role needs enableDepth or an infrared stream (Initialize() warns otherwise).
  *     The nodes of one process with the same syncGroup may have only one master.
  *
  * Threading: librealsense calls the node from its own threads (one per sensor, and one for the

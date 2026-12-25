@@ -126,6 +126,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   grouped by function, and the value rules (only `true` is a true bool).
 
 ### Fixed
+- RealSense QCNode: a camera with a hardware sync role (`interCamSyncMode` 1 or 2) and color
+  only is not synchronized, as the sync signal drives the stereo module and the D455 color is
+  locked to it: the color of each camera free-runs and the inter-camera gap (3 to 12 ms with
+  five D455) follows the start order. `Initialize()` now warns for a camera with a sync role
+  and neither depth nor infrared; README (multi-camera hardware synchronization) says to
+  stream depth or infrared on every camera, with measured gaps.
 - RealSense QCNode: with `interCamSyncMode` -1 (unchanged, the default), a camera left as
   master or slave by an earlier run kept that role silently, and a slave without a master
   signal delivers its depth and infrared erratically. `Initialize()` now warns when such a
