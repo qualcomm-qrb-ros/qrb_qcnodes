@@ -1,0 +1,7 @@
+diff --git a/qsim/cpp/src/zenoh_transport.cpp b/qsim/cpp/src/zenoh_transport.cpp
+--- a/qsim/cpp/src/zenoh_transport.cpp
++++ b/qsim/cpp/src/zenoh_transport.cpp
+@@ -157,2 +157,2 @@
+     impl_->session->put(zenoh::KeyExpr(std::string(key)),
+-                        zenoh::Bytes(std::string(payload)));
++                        zenoh::Bytes(payload));

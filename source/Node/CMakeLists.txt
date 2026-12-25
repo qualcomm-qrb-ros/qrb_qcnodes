@@ -22,3 +22,9 @@ endif()
 add_subdirectory(lidar)
 add_subdirectory(realsense)
 add_subdirectory(robot_base)
+
+# Optional: existing sensor-only builds do not require the QSIM/Fabric SDK.
+option(QRB_ENABLE_QSIM "Build the QSIM joint adapter (requires QSim SDK)" OFF)
+if(QRB_ENABLE_QSIM)
+    add_subdirectory(qsim)
+endif()
