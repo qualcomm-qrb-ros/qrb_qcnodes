@@ -95,7 +95,8 @@
  *     frame and the matching color frame.
  *   - interCamSyncMode (realsense2_camera depth_module.inter_cam_sync_mode) is the multi-camera
  *     hardware synchronization role, set before streaming: 0 default, 1 master, 2 slave (any
- *     value the camera supports, e.g. 3 full slave). -1 leaves the camera setting unchanged.
+ *     value the camera supports, e.g. 3 full slave). -1 leaves the camera setting unchanged;
+ *     the camera keeps it until power off, so Initialize() warns when, with -1, it is not 0.
  *     The nodes of one process with the same syncGroup may have only one master.
  *
  * Threading: librealsense calls the node from its own threads (one per sensor, and one for the

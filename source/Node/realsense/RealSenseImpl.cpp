@@ -1235,6 +1235,17 @@ QCStatus_e RealSenseImpl::ApplyInterCamSync()
         QC_INFO( "camera '%s': hardware sync group '%s', role %s (inter_cam_sync_mode %d)",
                  m_config.cameraName.c_str(), m_config.syncGroup.c_str(),
                  ( 0 == mode ) ? "default" : ( ( 1 == mode ) ? "master" : "slave" ), mode );
+        // The camera keeps its sync role until it is power cycled: with interCamSyncMode -1
+        // (unchanged) a role set by an earlier run stays. A slave without a master signal
+        // delivers its stereo streams (depth, infra) erratically, the color not.
+        if ( ( m_config.interCamSyncMode < 0 ) && ( 0 != mode ) )
+        {
+            QC_WARN( "camera '%s' (serial %s) kept hardware sync role %s (inter_cam_sync_mode "
+                     "%d) from an earlier run: set inter_cam_sync_mode 0 unless hardware sync "
+                     "is wanted",
+                     m_config.cameraName.c_str(), m_deviceInfo.serial.c_str(),
+                     ( 1 == mode ) ? "master" : "slave", mode );
+        }
         if ( ( m_config.interCamSyncMode >= 0 ) && ( mode != m_config.interCamSyncMode ) )
         {
             QC_ERROR( "camera '%s' kept inter_cam_sync_mode %d instead of %d",

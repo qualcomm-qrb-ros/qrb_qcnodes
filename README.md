@@ -362,7 +362,7 @@ Value rules:
 | Attribute | Type | Default | Values | Description (realsense2_camera parameter) |
 | --- | --- | --- | --- | --- |
 | `sensor_options` | string | none | `<module>.<option>=<number>,...` | Set at Init, e.g. `depth_module.exposure=8500,rgb_camera.enable_auto_exposure=0` (`<module>.<option>`). Modules: `depth_module`, `rgb_camera` (D455), `motion_module`; `info` lists every option of the camera |
-| `inter_cam_sync_mode` | integer | `-1` (unchanged) | `0` default, `1` master, `2` slave, within the camera range | Hardware sync mode (`depth_module.inter_cam_sync_mode`) |
+| `inter_cam_sync_mode` | integer | `-1` (unchanged) | `0` default, `1` master, `2` slave, within the camera range | Hardware sync mode (`depth_module.inter_cam_sync_mode`); the camera keeps it until power off, so with `-1` a mode of an earlier run stays (warned at Init): set `0` in tests without hardware sync |
 | `sync_group` | string | `default` | | Hardware sync group: one master per group in the process |
 | `clock` | string | `realtime` | `realtime`, `monotonic` | Timestamps in `realtime` (the ROS time of realsense2_camera) or `monotonic` |
 
@@ -555,7 +555,17 @@ qcrun QCNodeSampleApp -d -T 600 \
     -k depth -v false -k infra1 -v true -k infra2 -v true -k echo -v false -k frame_log -v /tmp/cam3.csv
 ```
 
-A second master in the same `sync_group` fails `Initialize()`. On a host, [`tests/tools/realsense_sync_report.py`](tests/tools/realsense_sync_report.py) reports from the logs the rate, frame counter gaps, missing frame rate and maximum consecutive missing frames per camera and stream, the complete multi-camera frameset ratio, and the inter-camera timestamp gap (mean, std, P50, P90, P99, min, max, outliers) against the first camera:
+A second master in the same `sync_group` fails `Initialize()`.
+
+The camera keeps its sync mode until it is power cycled, and `inter_cam_sync_mode` `-1` (the default) does not change it: after a run like the one above, a later run without `inter_cam_sync_mode` still has cam1 as master and the others as slaves. A slave without the signal of a master delivers its depth and infrared frames erratically, while its color streams normally. The node then warns at `Initialize()`:
+
+```
+WARN: camera 'cam3' (serial <SN3>) kept hardware sync role slave (inter_cam_sync_mode 2) from an earlier run: set inter_cam_sync_mode 0 unless hardware sync is wanted
+```
+
+and the Stop line shows `sync mode 2`. In a test without hardware sync, set `-k inter_cam_sync_mode -v 0` on every camera, or power cycle the cameras.
+
+On a host, [`tests/tools/realsense_sync_report.py`](tests/tools/realsense_sync_report.py) reports from the logs the rate, frame counter gaps, missing frame rate and maximum consecutive missing frames per camera and stream, the complete multi-camera frameset ratio, and the inter-camera timestamp gap (mean, std, P50, P90, P99, min, max, outliers) against the first camera:
 
 ```bash
 python3 tests/tools/realsense_sync_report.py cam1.csv cam2.csv cam3.csv --streams color infra1 infra2
