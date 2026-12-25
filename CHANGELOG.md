@@ -128,7 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - RealSense sample, `hz`: `min`, `max`, `std dev`, `average rate` and `window` of the line
   printed every `hz_period` were taken over all the intervals since Start, so one start-up gap
-  (e.g. 0.53 s on a D405 when the color starts) kept `max` high until the end of the run. Each
+  (e.g. 0.53 s of depth on a D405) kept `max` high until the end of the run. Each
   line now takes the intervals that ended in its period only; the line at Stop still takes all
   the intervals since Start and ends with `since Start`.
 - RealSense sample, `hz`: the rates were printed only when a sample arrived, so nothing was

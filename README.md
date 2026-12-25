@@ -441,17 +441,14 @@ rs0: depth 640x480    average rate: 30.001	min: 0.032s max: 0.035s std dev: 0.00
 rs0: imu 200Hz        average rate: 199.980	min: 0.004s max: 0.006s std dev: 0.00031s window: 200	last 1s: 200.000
 ```
 
-`min`, `max` and `std dev` are taken over the intervals between consecutive samples that ended in the period of the line, `window` is the number of those intervals, and `average rate` is their average. Each line starts over, so a gap shows in the line of its period only and does not keep `max` high until Stop; e.g. a D405 whose depth pauses once when the color starts:
+`min`, `max` and `std dev` are taken over the intervals between consecutive samples that ended in the period of the line, `window` is the number of those intervals, and `average rate` is their average. `last <n>s` is the rate of the last `hz_period` seconds, the samples received since the previous line. Each line starts over, so a gap, e.g. at start-up, shows in the line of its period only and does not keep `max` high until Stop. At Stop the line takes all the intervals since Start and ends with `since Start`, so a gap at any time of the run still shows there in `max`. For example, a D405 streaming color, depth and the aligned depth (`align_depth`, `enable_sync`) for 30 s, a line of a period and the lines at Stop:
 
 ```
-d405: depth 640x480    average rate: 15.043	min: 0.033s max: 0.531s std dev: 0.12407s window: 15	last 1s: 16.000
-d405: depth 640x480    average rate: 30.001	min: 0.033s max: 0.034s std dev: 0.00007s window: 30	last 1s: 30.000
-```
-
-`last <n>s` is the rate of the last `hz_period` seconds, the samples received since the previous line. At Stop the line takes all the intervals since Start and ends with `since Start`, so a start-up gap still shows there in `max`:
-
-```
-d405: depth 640x480    average rate: 29.468	min: 0.033s max: 0.531s std dev: 0.01812s window: 878	since Start
+d405_1: depth 640x480    average rate: 29.993	min: 0.033s max: 0.033s std dev: 0.00005s window: 30	last 1s: 30.000
+...
+d405_1: color 640x480    average rate: 29.993	min: 0.033s max: 0.034s std dev: 0.00005s window: 885	since Start
+d405_1: depth 640x480    average rate: 29.993	min: 0.033s max: 0.034s std dev: 0.00005s window: 899	since Start
+d405_1: aligned 640x480  average rate: 30.002	min: 0.024s max: 0.034s std dev: 0.00032s window: 884	since Start
 ```
 
 A stream without a sample in the last period, e.g. after the camera was unplugged, prints how long it has been without one, as `ros2 topic hz` prints "no new messages":
